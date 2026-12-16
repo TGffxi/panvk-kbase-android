@@ -39,6 +39,23 @@ def validate(root, full):
                 raise ValueError("depth bounds robustness: missing " + field)
         queue = check(root, vk + "csf/panvk_vX_gpu_queue.c",
               ['"PANVK_KBASE_GPU_SEMAPHORE_WAITS", false)', "MT6985 V13: CPU semaphore waits by default"])
+        pool = check(root, vk + "panvk_cmd_pool.c",
+              ["mt6985_release_free_pool_bos", "panvk_TrimCommandPool",
+               "VkResult result = vk_common_ResetCommandPool",
+               "VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT"])
+        for name in ("cs", "desc", "varying", "tls", "tls_big"):
+            if "panvk_bo_pool_cleanup(&pool->" + name + "_bo_pool)" not in pool:
+                raise ValueError("missing command-pool release " + name)
+        reset = pool[pool.index("panvk_ResetCommandPool("):pool.index("panvk_TrimCommandPool(")]
+        if reset.index("vk_common_ResetCommandPool") > reset.index("mt6985_release_free_pool_bos(pool)"):
+            raise ValueError("pool reset release ordering")
+        wait = queue.index("fatal CSF notification while waiting")
+        if "kbase_kmod_csf_has_error(dev->kmod.dev)" not in queue[wait-550:wait]:
+            raise ValueError("CSF fatal latch not checked in wait")
+        emit = queue.index("CSF error before ring emission")
+        reserve = queue.index("kbase_subqueue_reserve_ring(queue, subqueue)", emit)
+        if queue.index("CSF error during ring reservation", reserve) < reserve:
+            raise ValueError("CSF fatal latch not checked after reserve")
         i = queue.index("for (uint32_t i = 0; owner && i < PANVK_SUBQUEUE_COUNT; i++)")
         j = queue.index("if (targets[i]", i)
         if "kbase_cache_invalidate_range(" not in queue[i:j] or "kbase_seqno_stride()" not in queue[i:j]:

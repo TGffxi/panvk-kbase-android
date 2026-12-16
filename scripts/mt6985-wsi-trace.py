@@ -495,6 +495,134 @@ def test_v13_stability():
     print("MT6985 V13 stability fixtures: PASS")
 
 
+
+# Adapt upstream 220 (edb014e7ce9f554d9f5723a560043b3e3aeff4d4)
+# to RC3 without the upstream unsynchronized static getenv cache.
+# Vulkan requires external synchronization of each command pool. Only
+# free objects on the free lists, after the common reset/trim succeeds.
+POOL_OLD = '''VKAPI_ATTR VkResult VKAPI_CALL
+panvk_ResetCommandPool(VkDevice _device, VkCommandPool commandPool,
+                       VkCommandPoolResetFlags flags)
+{
+   VK_FROM_HANDLE(panvk_cmd_pool, pool, commandPool);
+
+   const bool release_resources =
+      (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) != 0;
+   if (release_resources) {
+      panvk_bo_pool_cleanup(&pool->tls_big_bo_pool);
+   }
+
+   return vk_common_ResetCommandPool(_device, commandPool, flags);
+}'''
+POOL_NEW = '''/* MT6985 V13: release only cached, unused command-pool resources. */
+static void
+mt6985_release_free_pool_bos(struct panvk_cmd_pool *pool)
+{
+   panvk_bo_pool_cleanup(&pool->cs_bo_pool);
+   panvk_bo_pool_cleanup(&pool->desc_bo_pool);
+   panvk_bo_pool_cleanup(&pool->varying_bo_pool);
+   panvk_bo_pool_cleanup(&pool->tls_bo_pool);
+   panvk_bo_pool_cleanup(&pool->tls_big_bo_pool);
+
+   list_for_each_entry_safe(struct panvk_cmd_pool_obj, obj, &pool->push_sets,
+                            node) {
+      list_del(&obj->node);
+      vk_free(&pool->vk.alloc, obj);
+   }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+panvk_ResetCommandPool(VkDevice _device, VkCommandPool commandPool,
+                       VkCommandPoolResetFlags flags)
+{
+   VK_FROM_HANDLE(panvk_cmd_pool, pool, commandPool);
+   VkResult result = vk_common_ResetCommandPool(_device, commandPool, flags);
+
+   if (result == VK_SUCCESS &&
+       (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT))
+      mt6985_release_free_pool_bos(pool);
+
+   return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+panvk_TrimCommandPool(VkDevice _device, VkCommandPool commandPool,
+                      VkCommandPoolTrimFlags flags)
+{
+   VK_FROM_HANDLE(panvk_cmd_pool, pool, commandPool);
+   vk_common_TrimCommandPool(_device, commandPool, flags);
+   mt6985_release_free_pool_bos(pool);
+}'''
+
+# The backend sets its atomic context-error latch when it consumes a
+# CSF group error. V12 saw three fatal notifications, then waited 10 s.
+# Honor the already-existing device-wide latch before accepting a
+# completion and before reserving/emitting a new ring entry.
+FAULT_WAIT_OLD = '''   int prev_error_type = 0xffffffff;
+   while (true) {
+      uint64_t insert ='''
+FAULT_WAIT_NEW = '''   int prev_error_type = 0xffffffff;
+   while (true) {
+      if (kbase_kmod_csf_has_error(dev->kmod.dev)) {
+         for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+            kbase_log_subqueue_state(queue, i, "fatal notification");
+         return vk_queue_set_lost(&queue->vk,
+                                  "kbase: fatal CSF notification while waiting");
+      }
+      uint64_t insert ='''
+FAULT_EMIT_OLD = '''   VkResult result = kbase_subqueue_reserve_ring(queue, subqueue);
+   if (result != VK_SUCCESS)
+      return result;'''
+FAULT_EMIT_NEW = '''   if (kbase_kmod_csf_has_error(dev->kmod.dev))
+      return vk_queue_set_lost(&queue->vk,
+                               "kbase: CSF error before ring emission");
+
+   VkResult result = kbase_subqueue_reserve_ring(queue, subqueue);
+   if (result != VK_SUCCESS)
+      return result;
+   if (kbase_kmod_csf_has_error(dev->kmod.dev))
+      return vk_queue_set_lost(&queue->vk,
+                               "kbase: CSF error during ring reservation");'''
+
+def v13_pool(src):
+    return replace_one(src, POOL_OLD, POOL_NEW)
+
+def v13_fault(src):
+    return replace_one(replace_one(src, FAULT_WAIT_OLD, FAULT_WAIT_NEW),
+                       FAULT_EMIT_OLD, FAULT_EMIT_NEW)
+
+def v13_memory_fault(mesa):
+    pool = mesa / "src/panfrost/vulkan/panvk_cmd_pool.c"
+    queue = mesa / "src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c"
+    p = v13_pool(pool.read_text())
+    q = v13_fault(queue.read_text())
+    pool.write_text(p)
+    queue.write_text(q)
+    print("MT6985 V13: explicit command pool release/trim and prompt fatal CSF propagation")
+
+def test_v13_memory_fault():
+    p = v13_pool(POOL_OLD)
+    for name in ("cs", "desc", "varying", "tls", "tls_big"):
+        assert p.count("panvk_bo_pool_cleanup(&pool->" + name + "_bo_pool)") == 1
+    assert p.index("VkResult result = vk_common_ResetCommandPool") < p.index("if (result == VK_SUCCESS")
+    assert p.index("vk_common_TrimCommandPool(_device") < p.rindex("mt6985_release_free_pool_bos(pool)")
+    assert "getenv" not in p
+    q = v13_fault(FAULT_WAIT_OLD + "\n" + FAULT_EMIT_OLD)
+    assert q.count("kbase_kmod_csf_has_error(dev->kmod.dev)") == 3
+    assert q.index("fatal CSF notification while waiting") < q.index("uint64_t insert =")
+    assert q.index("CSF error before ring emission") < q.index("kbase_subqueue_reserve_ring(queue")
+    assert q.index("kbase_subqueue_reserve_ring(queue") < q.index("CSF error during ring reservation")
+    for fn, invalid in ((v13_pool, p), (v13_fault, q),
+                        (v13_pool, POOL_OLD + POOL_OLD), (v13_fault, FAULT_WAIT_OLD)):
+        try:
+            fn(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("V13 memory/fault anchor validation failed")
+    print("MT6985 V13 memory/fault fixtures: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -526,6 +654,7 @@ def test_patch(path):
     test_ahb_usage()
     test_ra_baseline()
     test_v13_stability()
+    test_v13_memory_fault()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -555,5 +684,6 @@ if __name__ == "__main__":
         print("MT6985: ANB import reuses validated mapper fd")
         rollback_ra(a.mesa)
         v13_stability(a.mesa)
+        v13_memory_fault(a.mesa)
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")
