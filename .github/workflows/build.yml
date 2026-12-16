@@ -11,6 +11,8 @@ jobs:
         run: ./scripts/fetch-mesa.sh
       - name: Verify patch applicability (g615-v11-csf)
         run: ./scripts/apply-patches.sh --profile g615-v11-csf
+      - name: V13 source preflight (no compilation)
+        run: python3 scripts/mt6985-v13-audit.py --mesa work/mesa
       - name: Capture upstream matrix
         run: python3 scripts/capture-matrix.py --mesa work/mesa --out dist/matrix-g615-v11-csf
       - name: Static validate later (device gates run on Poco)

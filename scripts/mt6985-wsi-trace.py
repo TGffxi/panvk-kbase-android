@@ -73,7 +73,7 @@ FD_FIX = r'''      if (planes == 1 && i == 0) {
             for (int j = 0; j < raw->numFds; j++) {
                off_t size = lseek(raw->data[j], 0, SEEK_END);
                if (trace)
-                  mesa_logi("[MT6985-V12] fd candidate index=%d size=%lld allocation=%llu rounded=%llu page=%ld count=%u",
+                  mesa_logi("[MT6985-V13] fd candidate index=%d size=%lld allocation=%llu rounded=%llu page=%ld count=%u",
                             j, (long long)size, (unsigned long long)allocation,
                             (unsigned long long)rounded, page, n);
                if (size > 0 && ((uint64_t)size == allocation ||
@@ -83,7 +83,7 @@ FD_FIX = r'''      if (planes == 1 && i == 0) {
                }
             }
             if (trace)
-               mesa_logi("[MT6985-WSI] native-fd original_size=%lld allocation=%llu matches=%u selected=%d build=V12",
+               mesa_logi("[MT6985-WSI] native-fd original_size=%lld allocation=%llu matches=%u selected=%d build=V13",
                          (long long)original_size, (unsigned long long)allocation,
                          matches, matches == 1 ? candidate : fd_index);
             if (matches == 1)
@@ -158,7 +158,7 @@ RELEASE_END = "\n#if ANDROID_API_LEVEL >= 26"
 RELEASE_INIT = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_SUBMIT = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_EXPORT = "   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                   &get_fd, pNativeFenceFd);"
-RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V12\",\n                stage, (int)result, n);\n}\n\n"
+RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V13\",\n                stage, (int)result, n);\n}\n\n"
 RELEASE_INIT_FIX = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS) {\n      static unsigned init_errors;\n      mt6985_release_trace(\"init\", result, &init_errors);\n      return result;\n   }"
 RELEASE_SUBMIT_FIX = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS) {\n      static unsigned submit_errors;\n      mt6985_release_trace(device->copy_sync_payloads ? \"copy\" : \"submit\",\n                           result, &submit_errors);\n      return result;\n   }"
 RELEASE_EXPORT_FIX = "   int exported_fd = -1;\n   result = device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                     &get_fd, &exported_fd);\n   if (result == VK_SUCCESS) {\n      *pNativeFenceFd = exported_fd;\n      return VK_SUCCESS;\n   }\n\n   static unsigned export_errors;\n   mt6985_release_trace(\"export\", result, &export_errors);\n   /* GetSemaphoreFd may have exported an fd before failing to reset the\n    * private semaphore. Do not hand an fd from a failed operation to Android. */\n   if (exported_fd >= 0)\n      close(exported_fd);\n\n   /* Only recover the observed UNKNOWN error after a real, successful\n    * QueueSubmit2. Never claim completion after a failed submit or copy.\n    * AOSP allows -1 when the queue is idle and the waits are complete.\n    * https://source.android.com/docs/core/graphics/implement-vulkan */\n   if (result != VK_ERROR_UNKNOWN || device->copy_sync_payloads != NULL)\n      return result;\n\n   result = device->dispatch_table.QueueWaitIdle(_queue);\n   static unsigned idle_results;\n   mt6985_release_trace(\"wait-idle\", result, &idle_results);\n   if (result != VK_SUCCESS)\n      return result;\n\n   /* The queue no longer references this private semaphore; replace it\n    * rather than reusing a possibly still-signaled payload. */\n   device->dispatch_table.DestroySemaphore(vk_device_to_handle(device),\n                                           queue->anb_semaphore, NULL);\n   queue->anb_semaphore = VK_NULL_HANDLE;\n   *pNativeFenceFd = -1;\n   return VK_SUCCESS;"
@@ -357,7 +357,7 @@ RA_LOG = r'''bi_register_allocate(bi_context *ctx)
       static unsigned mt6985_ra_large;
       unsigned n = __atomic_add_fetch(&mt6985_ra_large, 1, __ATOMIC_RELAXED);
       if (n <= 16 || (n & (n - 1)) == 0)
-         mesa_logi("[MT6985-V12] LCRA baseline nodes=%u arch=%u count=%u",
+         mesa_logi("[MT6985-V13] LCRA baseline nodes=%u arch=%u count=%u",
                    ctx->ssa_alloc, ctx->arch, n);
    }'''
 
@@ -365,7 +365,7 @@ def trace_ra_baseline(src):
     for removed in ("lcra_flush_pending", "bi_update_lcra"):
         if removed in src:
             raise ValueError("RA rollback incomplete: " + removed)
-    if "[MT6985-V12] LCRA baseline" in src:
+    if "[MT6985-V13] LCRA baseline" in src:
         raise ValueError("RA trace already applied")
     if '#include "util/log.h"' not in src:
         src = replace_one(src, '#include "util/u_memory.h"',
@@ -401,13 +401,13 @@ def rollback_ra(mesa):
     except BaseException:
         target.write_bytes(before)
         raise
-    print("MT6985 V12: reverted LCRA patches 164, 161, 160 only")
+    print("MT6985 V13: reverted LCRA patches 164, 161, 160 only")
 
 def test_ra_baseline():
     assert len(ra_patch_paths()) == 3
     fixture = '#include "util/u_memory.h"\n' + RA_ENTRY + "\n}"
     out = trace_ra_baseline(fixture)
-    assert out.count("[MT6985-V12] LCRA baseline") == 1
+    assert out.count("[MT6985-V13] LCRA baseline") == 1
     assert out.count('#include "util/log.h"') == 1
     assert "ctx->ssa_alloc >= 8192" in out
     for broken in (out, fixture + "\nlcra_flush_pending", fixture + "\nbi_update_lcra"):
@@ -417,7 +417,7 @@ def test_ra_baseline():
             pass
         else:
             raise AssertionError("invalid RA state accepted")
-    print("MT6985 V12 RA rollback scope and trace fixture: PASS")
+    print("MT6985 V13 RA rollback scope and trace fixture: PASS")
 
 
 def test_patch(path):
@@ -443,7 +443,7 @@ def test_patch(path):
     assert "size == rounded" in fd_fixture
     assert "if (matches == 1)" in fd_fixture
     assert "rc = -EINVAL;" in fd_fixture
-    assert "[MT6985-V12] fd candidate" in fd_fixture
+    assert "[MT6985-V13] fd candidate" in fd_fixture
     test_release()
     test_kbase_copy()
     test_sync_release()

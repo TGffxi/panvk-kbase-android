@@ -54,6 +54,7 @@ jobs:
           p.write_bytes(b"".join(lines))
           PY
           python3 scripts/mt6985-wsi-trace.py --mesa work/mesa
+          python3 scripts/mt6985-v13-audit.py --mesa work/mesa --full
           git -C work/mesa diff --check
       - name: Build Android arm64 driver
         run: ./scripts/build-android.sh --profile g615-v11-csf --api 35
@@ -63,6 +64,7 @@ jobs:
           ./scripts/validate-binary.sh --abi android "$so"
           readelf -h "$so" | grep -q AArch64
           strings "$so" | grep 'MT6985-WSI' > /dev/null
+          strings "$so" | grep 'MT6985-V13' > /dev/null
           mkdir -p dist/mt6985-diagnostic
           cp "$so" dist/mt6985-diagnostic/
           python3 scripts/mt6985-package.py dist/mt6985-diagnostic
