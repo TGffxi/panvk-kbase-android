@@ -29,6 +29,25 @@ DEPS_PCDIR="$ROOT/work/android-deps/lib/pkgconfig"
 # X11 WSI: headers + pkg-config only, libxcb & co. are dlopened at runtime (csf-v11/083).
 X11_PCDIR="$ROOT/work/android-deps-x11/lib/pkgconfig"
 [ -f "$X11_PCDIR/xcb.pc" ] || "$ROOT/scripts/prepare-x11-headers.sh" "$ROOT/work/android-deps-x11" >&2
+mkdir -p "$DEPS_PCDIR"
+# Build the target DRM dependency, not the runner\x27s glibc library.
+# Pinned AOSP libdrm 2.4.124 (MIT); Android ioctl compatibility included.
+DRM_REV=dc567c24220299a4d957b4ec2c196d025002a8e7
+DRM_SRC="$ROOT/work/libdrm-$DRM_REV"
+DRM_PREFIX="$ROOT/work/android-deps"
+if [ ! -f "$DEPS_PCDIR/libdrm.pc" ] || [ ! -f "$DRM_PREFIX/lib/libdrm.a" ]; then
+  mkdir -p "$DRM_SRC"
+  git -C "$DRM_SRC" init -q
+  git -C "$DRM_SRC" fetch --depth=1 https://android.googlesource.com/platform/external/libdrm "$DRM_REV"
+  git -C "$DRM_SRC" checkout --detach FETCH_HEAD
+  [ "$(git -C "$DRM_SRC" rev-parse HEAD)" = "$DRM_REV" ]
+  meson setup "$DRM_SRC/build-android-$API" "$DRM_SRC" --cross-file "$BDIR.cross.ini" \
+    --prefix "$DRM_PREFIX" --libdir lib --default-library static --auto-features disabled \
+    -Dtests=false -Dudev=false -Db_staticpic=true
+  meson compile -C "$DRM_SRC/build-android-$API"
+  meson install -C "$DRM_SRC/build-android-$API"
+fi
+[ -f "$DRM_PREFIX/include/xf86drm.h" ] && [ -f "$DRM_PREFIX/lib/libdrm.a" ]
 if [ -d "$DEPS_PCDIR" ]; then
   python3 - "$BDIR.cross.ini" "$DEPS_PCDIR" "$X11_PCDIR" <<'EOF'
 import sys
@@ -40,7 +59,8 @@ t = t.replace('[properties]', '[properties]\n' + line, 1)
 open(p, 'w').write(t)
 EOF
 fi
-export PKG_CONFIG_PATH="$DEPS_PCDIR:${PKG_CONFIG_PATH:-}"
+ # Keep native pkg-config unchanged; Meson cross properties isolate target lookups.
+export PKG_CONFIG_PATH=""
 mkdir -p "$DDIR"
 # Host codegen tools (mesa_clc, vtn_bindgen2, panfrost_compile) must come from a native build:
 # default is derived from MESA (see bootstrap-host-tools.sh) and HOST_TOOLS overrides it.
