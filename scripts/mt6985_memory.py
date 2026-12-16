@@ -641,16 +641,27 @@ def bc_bind_bounds(s):
    if (image->bc_emul) {
       const struct pan_image_layout *raw = &image->planes[0].plane.layout;
       const struct pan_image_layout *dec = &image->bc_decoded.plane.layout;
-      uint64_t raw_end, dec_end;
+      uint64_t total;
+      /* RC3 patch 150 uses a separate bc_decoded_offset for gfx shadows.
+       * Its layout starts at zero; compare both planes in the parent
+       * allocation's coordinate system, not in their local layouts. */
       if (is_disjoint(image) || image->plane_count != 1 ||
-          !mt6985_plane_end(raw->slices[0].offset_B, raw->data_size_B,
-                            &raw_end) ||
-          !mt6985_plane_end(dec->slices[0].offset_B, dec->data_size_B,
-                            &dec_end) ||
-          dec->slices[0].offset_B < raw_end ||
+          !mt6985_bc_binding_extent(raw->slices[0].offset_B, raw->data_size_B,
+                                   image->bc_decoded_offset,
+                                   dec->slices[0].offset_B, dec->data_size_B,
+                                   &total) ||
           !mt6985_bound_range(mem->addr.dev, pan_kmod_bo_size(mem->bo),
-                               offset, MAX2(raw_end, dec_end)))
-         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                               offset, total))
+         return panvk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                             "MT6985 V13.1: BC binding rejected: gfx=%u raw=%llu+%llu decoded=%llu+%llu+%llu offset=%llu BO=%llu",
+                             (unsigned)image->bc_gfx,
+                             (unsigned long long)raw->slices[0].offset_B,
+                             (unsigned long long)raw->data_size_B,
+                             (unsigned long long)image->bc_decoded_offset,
+                             (unsigned long long)dec->slices[0].offset_B,
+                             (unsigned long long)dec->data_size_B,
+                             (unsigned long long)offset,
+                             (unsigned long long)pan_kmod_bo_size(mem->bo));
    }
    if (is_disjoint(image)) {""")
     return s

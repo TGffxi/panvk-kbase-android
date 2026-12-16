@@ -126,8 +126,10 @@ def validate(root, full):
             raise ValueError("BC plane address coverage incomplete")
         image = check(root, vk + "panvk_image.c",
               ["mt6985_bound_range(mem->addr.dev, pan_kmod_bo_size(mem->bo)",
-               "dec->slices[0].offset_B < raw_end", "mt6985_plane_end(raw->slices[0].offset_B",
-               "mt6985_plane_end(dec->slices[0].offset_B"])
+               "mt6985_bc_binding_extent(raw->slices[0].offset_B",
+               "image->bc_decoded_offset,",
+               "MT6985 V13.1: BC binding rejected: gfx="],
+              ["dec->slices[0].offset_B < raw_end"])
         binding = image.index("mt6985_bound_range(mem->addr.dev")
         if image.index("panvk_image_plane_bind_mem(dev, &image->planes[plane]", binding) <= binding:
             raise ValueError("BC range check must precede binding")

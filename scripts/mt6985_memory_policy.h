@@ -283,4 +283,23 @@ mt6985_cs_extent(uint64_t addr, uint32_t bytes)
    return addr && bytes && !(addr & 7) && !(bytes & 7) &&
           (uint64_t)bytes - 1 <= UINT64_MAX - addr;
 }
+/* Patch 150 has two representations: compute uses a common base with
+ * absolute slice offsets; gfx uses a separately offset shadow plane.
+ * Normalize both to the same parent BO before comparing extents. */
+static inline bool
+mt6985_bc_binding_extent(uint64_t raw_first, uint64_t raw_bytes,
+                         uint64_t decoded_offset, uint64_t decoded_first,
+                         uint64_t decoded_bytes, uint64_t *total)
+{
+   uint64_t raw_end, decoded_start, decoded_end;
+   if (!mt6985_plane_end(raw_first, raw_bytes, &raw_end) ||
+       decoded_first > UINT64_MAX - decoded_offset)
+      return false;
+   decoded_start = decoded_offset + decoded_first;
+   if (decoded_start < raw_end ||
+       !mt6985_plane_end(decoded_start, decoded_bytes, &decoded_end))
+      return false;
+   *total = decoded_end;
+   return true;
+}
 #endif

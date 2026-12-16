@@ -170,6 +170,28 @@ int main(void)
          for (uint64_t need=8;need<=cap;need+=8)
             assert(mt6985_ring_room(4096+used,4096,cap,need)==
                    (need<=cap-used));
+   uint64_t bc_binding_total;
+   /* The exact regression: nonempty raw plane, gfx shadow's first mip
+    * starts at zero relative to the separately offset decoded plane. */
+   assert(mt6985_bc_binding_extent(0,4096,4096,0,8192,&bc_binding_total));
+   assert(bc_binding_total==12288);
+   assert(mt6985_bound_range(0x10000,16384,4096,bc_binding_total));
+   assert(!mt6985_bound_range(0x10000,16383,4096,bc_binding_total));
+   /* Compute decoder: same allocation base, absolute mip offsets. */
+   assert(mt6985_bc_binding_extent(0,4096,0,4096,8192,&bc_binding_total));
+   assert(bc_binding_total==12288);
+   assert(mt6985_bc_binding_extent(4096,4096,8192,4096,8192,&bc_binding_total));
+   assert(bc_binding_total==20480);
+   assert(!mt6985_bc_binding_extent(0,4096,4095,0,8192,&bc_binding_total));
+   assert(!mt6985_bc_binding_extent(0,4096,UINT64_MAX,1,1,&bc_binding_total));
+   assert(!mt6985_bc_binding_extent(0,4096,UINT64_MAX-8,0,9,&bc_binding_total));
+   for (uint64_t raw=4096;raw<=65536;raw+=4096)
+      for (uint64_t shadow=4096;shadow<=65536;shadow+=4096) {
+         assert(mt6985_bc_binding_extent(0,raw,raw,0,shadow,&bc_binding_total));
+         assert(bc_binding_total==raw+shadow);
+         assert(mt6985_bc_binding_extent(0,raw,0,raw,shadow,&bc_binding_total));
+         assert(bc_binding_total==raw+shadow);
+      }
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }
