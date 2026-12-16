@@ -42,6 +42,17 @@ jobs:
           git -C work/mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
           ./scripts/fetch-mesa.sh
           ./scripts/apply-patches.sh --profile g615-v11-csf
+          # RC3 jm-v9/002 adds one whitespace-only line (run 49693899332).
+          # Normalize only that exact inherited line; retain strict diff check.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("work/mesa/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c")
+          lines = p.read_bytes().splitlines(keepends=True)
+          assert lines[235] == b"   \n", "RC3 whitespace anchor changed"
+          assert b"end !warmed_up else" in lines[236], "RC3 context changed"
+          lines[235] = b"\n"
+          p.write_bytes(b"".join(lines))
+          PY
           python3 scripts/mt6985-wsi-trace.py --mesa work/mesa
           git -C work/mesa diff --check
       - name: Build Android arm64 driver

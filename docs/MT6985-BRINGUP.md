@@ -14,3 +14,6 @@ CI attempts an Android arm64 build, validates the ELF and diagnostic marker, and
 Use app-local driver loading only, never replace system GPU libraries. Collect Android logcat filtered for MT6985-WSI, P0A-V19-FULLPLANE, panvk, gralloc, mapper, kbase, and swapchain, after reproducing the black screen. Record the actual driver name/version. Compare with RC3. No arbitrary import flags or linear layout override until the failing operation and layout are identified.
 
 Success means actual visible swapchain output, then stable acquire/present and placed-memory regression tests. Internal game FPS alone is not evidence of success.
+
+## CI progress — 2026-12-16
+Run [49693899332](https://github.com/TGffxi/panvk-kbase-android/actions/runs/49693899332) passed SDK setup, NDK installation, all 172 patches and WSI instrumentation. The strict diff check then rejected inherited trailing whitespace from jm-v9/002 at panvk_vX_gpu_queue.c:236. Normalize exactly that blank line in the generated Mesa tree, with a context assertion, retaining the strict check and original patch-series bytes. No driver logic or kernel flags changed. Compilation and hardware validation remain pending.
