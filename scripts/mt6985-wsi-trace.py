@@ -204,6 +204,42 @@ def test_kbase_copy():
     print("MT6985 Kbase copy dispatch fixture: PASS")
 
 
+
+# V6 diagnostic, 2026-12-16 10:52:43: forced client composition causes
+# simultaneous vendor Mali CPU queue errors, CSF exception 0x88 in
+# three PanVK groups, then VK_ERROR_DEVICE_LOST and graceful game exit.
+# 0x88 is GPU_SHAREABILITY_FAULT in ARM CSF regmap. Normal HWC output
+# is corrupt while screenshot is correct. Neither proves a fence race.
+# Isolate cross-driver async release only; retain V5 import/layout and
+# no kernel flag changes. Expect possible throughput loss.
+SYNC_RELEASE_ANCHOR = "   const VkSemaphoreSubmitInfo signal_info = {"
+SYNC_RELEASE_FIX = "   /* MT6985 V6: isolate asynchronous cross-driver release fences.\n    * The Kbase device has copy_sync_payloads disabled by fix_kbase_copy.\n    * Consume the original waits once, without an exportable semaphore,\n    * and return an already-signaled Android fence only after queue idle.\n    * This is a conservative diagnostic, not a claim of cache coherency. */\n   if (device->copy_sync_payloads == NULL) {\n      const VkSubmitInfo2 wait_submit = {\n         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,\n         .waitSemaphoreInfoCount = waitSemaphoreCount,\n         .pWaitSemaphoreInfos = wait_infos,\n      };\n      result = device->dispatch_table.QueueSubmit2(_queue, 1, &wait_submit,\n                                                   VK_NULL_HANDLE);\n      STACK_ARRAY_FINISH(wait_infos);\n      static unsigned submit_results;\n      mt6985_release_trace(\"sync-submit\", result, &submit_results);\n      if (result != VK_SUCCESS)\n         return result;\n      result = device->dispatch_table.QueueWaitIdle(_queue);\n      static unsigned idle_results;\n      mt6985_release_trace(\"sync-idle\", result, &idle_results);\n      if (result != VK_SUCCESS)\n         return result;\n      *pNativeFenceFd = -1;\n      return VK_SUCCESS;\n   }\n   const VkSemaphoreSubmitInfo signal_info = {"
+
+def fix_sync_release(src):
+    if "MT6985 V6: isolate" in src:
+        raise ValueError("Already patched synchronous release")
+    start = src.index(RELEASE_START)
+    end = src.index(RELEASE_END, start)
+    return src[:start] + replace_one(src[start:end], SYNC_RELEASE_ANCHOR, SYNC_RELEASE_FIX) + src[end:]
+
+def test_sync_release():
+    fixture = RELEASE_START + "\n" + SYNC_RELEASE_ANCHOR + "\n" + RELEASE_END
+    out = fix_sync_release(fixture)
+    assert out.count("sync-submit") == 1
+    assert out.count("sync-idle") == 1
+    assert out.count("STACK_ARRAY_FINISH(wait_infos)") == 1
+    assert out.index("QueueSubmit2") < out.index("QueueWaitIdle") < out.index("*pNativeFenceFd = -1")
+    assert out.count("if (result != VK_SUCCESS)") == 2
+    assert "if (device->copy_sync_payloads == NULL)" in out
+    try:
+        fix_sync_release(out)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Double sync release application not rejected")
+    print("MT6985 synchronous release fixture: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -224,6 +260,7 @@ def test_patch(path):
     assert fix_native_fd(FD_ANCHOR).count("native-fd original_size") == 1
     test_release()
     test_kbase_copy()
+    test_sync_release()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -242,7 +279,8 @@ if __name__ == "__main__":
         mapper.write_text(fix_native_fd(mapper.read_text()))
         print("MT6985: native single-plane fd selection guarded by allocation size")
         runtime = a.mesa / "src/vulkan/runtime/vk_android.c"
-        runtime.write_text(fix_release(fix_anb_import(runtime.read_text())))
+        runtime.write_text(fix_sync_release(fix_release(fix_anb_import(runtime.read_text()))))
+        print("MT6985 V6: ordered waits and verified idle before native release")
         print("MT6985: release stage trace and completion-checked export fallback")
         dev = a.mesa / "src/panfrost/vulkan/panvk_vX_device.c"
         dev.write_text(fix_kbase_copy(dev.read_text()))
