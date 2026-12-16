@@ -1,16 +1,20 @@
 name: MT6985 RC3 diagnostics
 on:
   push:
-    branches: ['mt6985/rc3-diagnostics']
+    branches: ['mt6985/rc3-diagnostics', 'mt6985/v13-staging']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: mt6985-rc3-${{ github.ref }}
-  cancel-in-progress: true
+  group: mt6985-rc3-${{ github.ref }}-${{ github.ref == 'refs/heads/mt6985/v13-staging' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/mt6985/v13-staging' }}
 jobs:
   diagnostic:
+    # Full V13 build only for explicitly marked candidate commits.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/mt6985/rc3-diagnostics' || contains(github.event.head_commit.message, '[V13-build]')
     runs-on: ubuntu-24.04
+    env:
+      PACKAGE_STEM: ${{ github.ref == 'refs/heads/mt6985/v13-staging' && 'PanVK-MT6985-V13-candidate' || 'PanVK-MT6985-RC3-trace' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -70,12 +74,14 @@ jobs:
           mkdir -p dist/mt6985-diagnostic
           cp "$so" dist/mt6985-diagnostic/
           python3 scripts/mt6985-package.py dist/mt6985-diagnostic
-          (cd dist/mt6985-diagnostic && sha256sum libvulkan_panfrost.so meta.json > SHA256SUMS.txt && zip -q ../PanVK-MT6985-RC3-trace.adpkg.zip libvulkan_panfrost.so meta.json SHA256SUMS.txt SOURCE.json)
+          (cd dist/mt6985-diagnostic && sha256sum libvulkan_panfrost.so meta.json > SHA256SUMS.txt && zip -q "../$PACKAGE_STEM.adpkg.zip" libvulkan_panfrost.so meta.json SHA256SUMS.txt SOURCE.json)
+          unzip -t "dist/$PACKAGE_STEM.adpkg.zip"
+          (cd dist/mt6985-diagnostic && sha256sum -c SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: PanVK-MT6985-RC3-trace
-          path: dist/PanVK-MT6985-RC3-trace.adpkg.zip
+          name: ${{ env.PACKAGE_STEM }}
+          path: dist/${{ env.PACKAGE_STEM }}.adpkg.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

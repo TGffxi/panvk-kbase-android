@@ -266,4 +266,21 @@ mt6985_cache_range(uint64_t capacity, uint64_t offset, uint64_t length,
    return true;
 }
 
+/* -1: inconsistent cursor; 0: valid but full; 1: fits. */
+static inline int
+mt6985_ring_room(uint64_t insert, uint64_t extract, uint64_t capacity,
+                  uint64_t required)
+{
+   if (!capacity || !required || required > capacity ||
+       extract > insert || insert - extract > capacity ||
+       required > UINT64_MAX - insert)
+      return -1;
+   return required <= capacity - (insert - extract);
+}
+static inline bool
+mt6985_cs_extent(uint64_t addr, uint32_t bytes)
+{
+   return addr && bytes && !(addr & 7) && !(bytes & 7) &&
+          (uint64_t)bytes - 1 <= UINT64_MAX - addr;
+}
 #endif

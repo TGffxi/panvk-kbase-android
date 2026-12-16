@@ -2,6 +2,7 @@
 """Create experimental loader metadata, not upstream release certification."""
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -11,9 +12,12 @@ def write(name, data):
     (out / name).write_text(json.dumps(data, indent=2) + "\n")
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
+fork = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != fork:
+    raise SystemExit("Package source commit does not match workflow checkout")
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 V13", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-trace.13", "vendor": "Mesa",
+    "schemaVersion": 1, "name": "PanVK MT6985 V13 candidate", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-v13-candidate.1", "vendor": "Mesa",
     "driverVersion": "Mesa 26.3.0-devel MT6985 V13",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
     "description": "Experimental V13: V10 display path, V12 LCRA rollback, scoped RC3 backports, conservative synchronization, pool trimming, fatal CSF handling, bounded GPU mappings, TLS generation ownership, cache hysteresis, BO accounting and checked compute/descriptor extents, bounded draw progress and BC decode bounds. Hardware validation pending.",
@@ -24,7 +28,10 @@ write("meta.json", {
 write("SOURCE.json", {
     "mesaCommit": json.loads((root / "sources.lock").read_text())["mesaCommit"],
     "upstreamRC3": "fd6ed91eff1c8d3a83307a2348b959bb93797011",
-    "forkCommit": subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
+    "forkCommit": fork,
+    "sourceAuditSha256": sha(root / "scripts/mt6985-v13-audit.py"),
+    "hostTestSha256": sha(root / "scripts/mt6985_memory_policy_test.c"),
+    "workflowRunId": os.environ.get("GITHUB_RUN_ID"),
     "traceSha256": sha(root / "scripts/mt6985-wsi-trace.py"),
     "memoryTransformSha256": sha(root / "scripts/mt6985_memory.py"),
     "memoryPolicySha256": sha(root / "scripts/mt6985_memory_policy.h"),

@@ -770,18 +770,61 @@ def sync_failure_common(s):
     * possibly the BO currently being destroyed. Never retain stale refs. */""")
 
 def sync_failure_queue(s):
-    s = once(s, """   /* Flush pending synchronization requests before submitting the job, to
-    * make sure things are GPU-visible. */
-   pan_kmod_flush_bo_map_syncs(dev->kmod.dev);""", """   /* Flush pending synchronization requests before submitting the job, to
-    * make sure things are GPU-visible. */
-   if (kbase_kmod_csf_has_error(dev->kmod.dev))
+    def edit(b):
+        b = once(b, "   pan_kmod_flush_bo_map_syncs(dev->kmod.dev);", """   if (kbase_kmod_csf_has_error(dev->kmod.dev))
       return vk_queue_set_lost(&queue->vk,
                                "kbase: error before submit cache synchronization");
    pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
    if (kbase_kmod_csf_has_error(dev->kmod.dev))
       return vk_queue_set_lost(&queue->vk,
                                "kbase: failed submit cache synchronization");""")
-    return s
+        return once(b, """      if (!qsubmit->stream_size)
+         continue;
+
+      result = kbase_subqueue_emit_job""", """      if (!qsubmit->stream_size)
+         continue;
+      if (qsubmit->queue_index >= PANVK_SUBQUEUE_COUNT)
+         return vk_queue_set_lost(&queue->vk, "kbase: invalid submit queue index");
+
+      result = kbase_subqueue_emit_job""")
+    return function(s, "panvk_queue_submit_ioctl_kbase", edit)
+
+def queue_ring_bounds(s):
+    s = once(s, '#include "panvk_device_memory.h"',
+             '#include "panvk_device_memory.h"\n#include "mt6985_memory_policy.h"')
+    def reserve(b):
+        b = once(b, """   if (subq->kbase.insert - extract + required <= KBASE_RINGBUF_SIZE)
+      return VK_SUCCESS;""", """   int room = mt6985_ring_room(subq->kbase.insert, extract,
+                               KBASE_RINGBUF_SIZE, required);
+   if (room < 0)
+      return vk_queue_set_lost(&queue->vk, "kbase: invalid CS ring cursors");
+   if (room > 0)
+      return VK_SUCCESS;""")
+        return once(b, """   if (subq->kbase.insert - extract + required > KBASE_RINGBUF_SIZE)""",
+                    """   room = mt6985_ring_room(subq->kbase.insert, extract,
+                            KBASE_RINGBUF_SIZE, required);
+   if (room < 0)
+      return vk_queue_set_lost(&queue->vk, "kbase: invalid reclaimed CS ring cursors");
+   if (!room)""")
+    s = function(s, "kbase_subqueue_reserve_ring", reserve)
+    def emit(b):
+        b = once(b, """   struct panvk_subqueue *subq = &queue->subqueues[subqueue];""",
+                 """   if (subqueue >= PANVK_SUBQUEUE_COUNT ||
+       !mt6985_cs_extent(stream_addr, stream_size))
+      return vk_queue_set_lost(&queue->vk, "kbase: invalid CS stream extent");
+   struct panvk_subqueue *subq = &queue->subqueues[subqueue];
+   if (!subq->kbase.ringbuf_cpu || !subq->kbase.user_io ||
+       subq->kbase.emitted_jobs == UINT64_MAX)
+      return vk_queue_set_lost(&queue->vk, "kbase: invalid CS ring backing");""")
+        b = once(b, """   assert(entry_size <= KBASE_RING_JOB_MAX_SIZE);""",
+                 """   if (!entry_size || entry_size > KBASE_RING_JOB_MAX_SIZE)
+      return vk_queue_set_lost(&queue->vk, "kbase: invalid CS entry size");""")
+        return once(b, """   uint32_t padded_size = ALIGN_POT(entry_size, 64);""",
+                    """   uint32_t padded_size = ALIGN_POT(entry_size, 64);
+   if (padded_size > KBASE_RING_JOB_MAX_SIZE ||
+       padded_size > KBASE_RINGBUF_SIZE - offset)
+      return vk_queue_set_lost(&queue->vk, "kbase: CS entry padding exceeds ring");""")
+    return function(s, "kbase_subqueue_emit_job", emit)
 
 
 def apply(root):
@@ -802,6 +845,7 @@ def apply(root):
     for p, fn in ((root / "src/panfrost/lib/kmod/kbase_kmod.c", kbase_sync_failure),
                   (root / "src/panfrost/lib/kmod/pan_kmod.c", sync_failure_common),
                   (vk / "csf/panvk_vX_gpu_queue.c", sync_failure_queue),
+                  (vk / "csf/panvk_vX_gpu_queue.c", queue_ring_bounds),
                   (root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
                   (root / "src/panfrost/lib/kmod/pan_kmod_backend.h", cache_sync_cleanup),
                   (vk / "panvk_image.c", bc_bind_bounds),

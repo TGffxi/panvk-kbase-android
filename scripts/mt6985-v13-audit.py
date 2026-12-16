@@ -150,6 +150,13 @@ def validate(root, full):
             raise ValueError("submit cache failure check missing")
         if "pan_kmod: deferred cache synchronization failed" not in common:
             raise ValueError("generic deferred sync error not logged")
+        if queue.count("mt6985_ring_room(subq->kbase.insert, extract,") != 2:
+            raise ValueError("CS ring cursor validation missing before/after wait")
+        for marker in ("invalid submit queue index", "invalid CS stream extent",
+                       "invalid CS ring backing", "invalid CS entry size",
+                       "CS entry padding exceeds ring"):
+            if marker not in queue:
+                raise ValueError("missing ring guard: " + marker)
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")
