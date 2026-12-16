@@ -420,6 +420,81 @@ def test_ra_baseline():
     print("MT6985 V13 RA rollback scope and trace fixture: PASS")
 
 
+
+# Adapt upstream 194 to the actual RC3 tree, after all numbered patches.
+# The later clip/viewport header does not exist in RC3. The four enum
+# values are identical to the upstream fix; use an inline initializer.
+DEPTH_OLD = '''      "panvk-depth-bounds-fs");
+   b.shader->info.internal = true;
+
+   const struct vk_pipeline_robustness_state rs = {0};'''
+DEPTH_NEW = '''      "panvk-depth-bounds-fs");
+   b.shader->info.internal = true;
+
+   const struct vk_pipeline_robustness_state rs = {
+      .images = VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED_EXT,
+      .storage_buffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT,
+      .uniform_buffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT,
+      .vertex_inputs = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT,
+   };'''
+
+# 059 documented sporadic CTS DEVICE_LOST on G615 with GPU waits enabled.
+# 103 switched this optimization back on. Restore the conservative
+# default in this MT6985 build only, retain the environment opt-in.
+WAIT_OLD = '''DEBUG_GET_ONCE_BOOL_OPTION(kbase_gpu_semaphore_waits,
+                           "PANVK_KBASE_GPU_SEMAPHORE_WAITS", true)'''
+WAIT_NEW = '''/* MT6985 V13: CPU semaphore waits by default; opt into GPU waits
+ * with PANVK_KBASE_GPU_SEMAPHORE_WAITS=1 after device validation. */
+DEBUG_GET_ONCE_BOOL_OPTION(kbase_gpu_semaphore_waits,
+                           "PANVK_KBASE_GPU_SEMAPHORE_WAITS", false)'''
+# The opt-in fast path reads a GPU-written CPU-cached sequence cell.
+# Use the same cache invalidation as upstream 107 before comparing it.
+SEQ_OLD = '''         for (uint32_t i = 0; owner && i < PANVK_SUBQUEUE_COUNT; i++) {
+            if (targets[i] <= kbase_subqueue_seqno_cell(queue, i)->seqno)
+               continue;'''
+SEQ_NEW = '''         for (uint32_t i = 0; owner && i < PANVK_SUBQUEUE_COUNT; i++) {
+            kbase_cache_invalidate_range(
+               (const void *)kbase_subqueue_seqno_cell(queue, i),
+               kbase_seqno_stride());
+            if (targets[i] <= kbase_subqueue_seqno_cell(queue, i)->seqno)
+               continue;'''
+
+def v13_depth(src):
+    return replace_one(src, DEPTH_OLD, DEPTH_NEW)
+
+def v13_queue(src):
+    return replace_one(replace_one(src, WAIT_OLD, WAIT_NEW), SEQ_OLD, SEQ_NEW)
+
+def v13_stability(mesa):
+    shader = mesa / "src/panfrost/vulkan/panvk_vX_shader.c"
+    queue = mesa / "src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c"
+    # Check all anchors before writing either source.
+    new_shader = v13_depth(shader.read_text())
+    new_queue = v13_queue(queue.read_text())
+    shader.write_text(new_shader)
+    queue.write_text(new_queue)
+    print("MT6985 V13: RC3 internal shader robustness, conservative CPU waits, coherent GPU-wait reads")
+
+def test_v13_stability():
+    depth = v13_depth(DEPTH_OLD)
+    for field in ("images", "storage_buffers", "uniform_buffers", "vertex_inputs"):
+        assert depth.count("." + field + " = VK_PIPELINE_ROBUSTNESS_") == 1
+    assert "rs = {0}" not in depth
+    queue = v13_queue(WAIT_OLD + "\n" + SEQ_OLD)
+    assert '"PANVK_KBASE_GPU_SEMAPHORE_WAITS", false)' in queue
+    assert queue.index("kbase_cache_invalidate_range(") < queue.index("if (targets[i]")
+    for fn, invalid in ((v13_depth, depth), (v13_queue, queue),
+                        (v13_depth, DEPTH_OLD + DEPTH_OLD),
+                        (v13_queue, WAIT_OLD)):
+        try:
+            fn(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("V13 anchor validation failed")
+    print("MT6985 V13 stability fixtures: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -450,6 +525,7 @@ def test_patch(path):
     test_gralloc_usage()
     test_ahb_usage()
     test_ra_baseline()
+    test_v13_stability()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -478,5 +554,6 @@ if __name__ == "__main__":
         print("MT6985: Kbase uses ordered queue submit instead of DRM copy callback")
         print("MT6985: ANB import reuses validated mapper fd")
         rollback_ra(a.mesa)
+        v13_stability(a.mesa)
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")

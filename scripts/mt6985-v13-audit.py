@@ -29,12 +29,21 @@ def validate(root, full):
     check(root, vk + "csf/panvk_vX_cmd_draw.c",
           ["gpu_prerast_inst_base", "gpu_prerast_lowers(", "STORE_PARAM32(chunk_instance, cmdbuf->state.gpu_prerast_inst_base);"],
           ["[MT6985-V11] provoking-vertex helper"])
-    check(root, vk + "panvk_vX_shader.c",
-          ["rs = panvk_internal_robustness();", ".images = VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED_EXT",
-           ".storage_buffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT",
-           ".uniform_buffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT",
-           ".vertex_inputs = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT"])
     if full:
+        shader = check(root, vk + "panvk_vX_shader.c",
+              ['"panvk-depth-bounds-fs"', "const struct vk_pipeline_robustness_state rs = {"])
+        i = shader.index('"panvk-depth-bounds-fs"')
+        block = shader[i:shader.index("struct vk_shader_compile_info info", i)]
+        for field in ("images", "storage_buffers", "uniform_buffers", "vertex_inputs"):
+            if not re.search(r"\." + field + r" = VK_PIPELINE_ROBUSTNESS_(IMAGE|BUFFER)_BEHAVIOR_DISABLED_EXT", block):
+                raise ValueError("depth bounds robustness: missing " + field)
+        queue = check(root, vk + "csf/panvk_vX_gpu_queue.c",
+              ['"PANVK_KBASE_GPU_SEMAPHORE_WAITS", false)', "MT6985 V13: CPU semaphore waits by default"])
+        i = queue.index("for (uint32_t i = 0; owner && i < PANVK_SUBQUEUE_COUNT; i++)")
+        j = queue.index("if (targets[i]", i)
+        if "kbase_cache_invalidate_range(" not in queue[i:j] or "kbase_seqno_stride()" not in queue[i:j]:
+            raise ValueError("GPU semaphore fast path: missing cache invalidation")
+
         check(root, "src/panfrost/compiler/bifrost/bi_ra.c",
               ["[MT6985-V13] LCRA baseline"], ["lcra_flush_pending", "bi_update_lcra"])
         check(root, "src/util/u_gralloc/u_gralloc_fallback.c",
