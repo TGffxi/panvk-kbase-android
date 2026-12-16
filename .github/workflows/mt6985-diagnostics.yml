@@ -28,6 +28,9 @@ jobs:
           echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          # Legacy SDK tools package was removed from Google's repository.
+          packages: 'platform-tools'
       - name: Prepare NDK
         run: |
           sdkmanager 'ndk;28.2.13676358'
