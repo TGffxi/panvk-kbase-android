@@ -200,4 +200,31 @@ mt6985_bc_pitch(uint32_t pixels, uint32_t height, uint32_t block_bytes,
    return true;
 }
 
+
+/* Slice offsets include the plane's initial offset; data_size_B does not.
+ * Validate the relative range before constructing the absolute GPU VA. */
+static inline bool
+mt6985_bc_plane_address(uint64_t base, uint64_t first, uint64_t mip,
+                        uint64_t capacity, uint32_t z, uint64_t z_pitch,
+                        uint32_t y, uint64_t row_pitch, uint32_t x,
+                        uint32_t unit, uint64_t *addr, uint64_t *available)
+{
+   if (!base || mip < first || mip - first >= capacity ||
+       !row_pitch || !unit)
+      return false;
+   uint64_t off = mip - first;
+   const uint64_t indices[] = {z, y, x};
+   const uint64_t strides[] = {z_pitch, row_pitch, unit};
+   for (unsigned i = 0; i < 3; ++i) {
+      if (indices[i] && strides[i] > (capacity - off - 1) / indices[i])
+         return false;
+      off += indices[i] * strides[i];
+   }
+   if (first > UINT64_MAX - base || off > UINT64_MAX - base - first)
+      return false;
+   *addr = base + first + off;
+   *available = capacity - off;
+   return true;
+}
+
 #endif

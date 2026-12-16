@@ -499,6 +499,7 @@ def bc_bounds(s):
    uint64_t addr;
    uint64_t row_B;
    uint64_t slice_B;
+   uint64_t available_B;
 };""")
     # Two distinct decoder paths share the same clipped XY calculation.
     old_gfx = """   const uint32_t x0 = offset.x & ~3, y0 = offset.y & ~3;
@@ -518,7 +519,8 @@ def bc_bounds(s):
        !mt6985_bc_span(src->row_B, src->slice_B, (h + 3) / 4, layers,
                         ((uint64_t)w + 3) / 4 *
                            vk_format_get_blocksize(img->vk.format), &span) ||
-       !src->addr || span - 1 > UINT64_MAX - src->addr) {
+       !src->addr || span > src->available_B ||
+       span - 1 > UINT64_MAX - src->addr) {
       vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
       return;
    }"""
@@ -581,7 +583,49 @@ def bc_bounds(s):
             .addr = r->addressRange.address,
             .row_B = row_B,
             .slice_B = slice_B,
+            .available_B = r->addressRange.size,
          };""")
+    s = once(s, """   const uint64_t src = img->planes[0].plane.base + ss->offset_B +
+                        z0 * src_z_B +
+                        (y0 / 4) * ss->tiled_or_linear.row_stride_B +
+                        (x0 / 4) * blk_B;
+   const uint64_t dst = img->bc_decoded.plane.base + ds->offset_B +
+                        z0 * dst_z_B +
+                        y0 * ds->tiled_or_linear.row_stride_B + x0 * texel_B;""", """   uint64_t src, dst, src_available, dst_available;
+   if (!mt6985_bc_plane_address(img->planes[0].plane.base,
+                                sl->slices[0].offset_B, ss->offset_B,
+                                sl->data_size_B, z0, src_z_B, y0 / 4,
+                                ss->tiled_or_linear.row_stride_B, x0 / 4,
+                                blk_B, &src, &src_available) ||
+       !mt6985_bc_plane_address(img->bc_decoded.plane.base,
+                                dl->slices[0].offset_B, ds->offset_B,
+                                dl->data_size_B, z0, dst_z_B, y0,
+                                ds->tiled_or_linear.row_stride_B, x0,
+                                texel_B, &dst, &dst_available) ||
+       src_span > src_available || dst_span > dst_available) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }""")
+    s = once(s, """   return (struct bc_decode_src){
+      .addr = img->planes[0].plane.base + sl->offset_B +
+              subres->baseArrayLayer * l->array_stride_B +
+              (offset.y / 4) * sl->tiled_or_linear.row_stride_B +
+              (offset.x / 4) * blk_B,
+      .row_B = sl->tiled_or_linear.row_stride_B,
+      .slice_B = l->array_stride_B,
+   };""", """   struct bc_decode_src src = {
+      .row_B = sl->tiled_or_linear.row_stride_B,
+      .slice_B = l->array_stride_B,
+   };
+   if (offset.x < 0 || offset.y < 0 ||
+       !mt6985_bc_plane_address(img->planes[0].plane.base,
+                                l->slices[0].offset_B, sl->offset_B,
+                                l->data_size_B, subres->baseArrayLayer,
+                                l->array_stride_B, offset.y / 4,
+                                src.row_B, offset.x / 4, blk_B,
+                                &src.addr, &src.available_B))
+      return (struct bc_decode_src){0};
+   return src;""")
     return s
 
 

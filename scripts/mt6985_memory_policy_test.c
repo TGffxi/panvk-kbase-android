@@ -109,6 +109,20 @@ int main(void)
          assert(mt6985_bc_span(row,slice,(h+3)/4,2,row,&bc_span));
          assert(bc_span==2*slice);
       }
+   uint64_t addr=0, avail=0;
+   assert(mt6985_bc_plane_address(0x10000,4096,4352,8192,
+          1,1024,2,64,3,16,&addr,&avail));
+   assert(addr==0x10000+4096+256+1024+128+48 && avail==8192-256-1024-128-48);
+   assert(!mt6985_bc_plane_address(0x10000,4096,4095,8192,
+          0,1024,0,64,0,16,&addr,&avail));
+   assert(!mt6985_bc_plane_address(0x10000,4096,4096,8192,
+          8,1024,0,64,0,16,&addr,&avail));
+   assert(!mt6985_bc_plane_address(UINT64_MAX-8,16,16,8192,
+          0,1024,0,64,0,16,&addr,&avail));
+   assert(!mt6985_bc_plane_address(0x10000,0,0,8192,
+          UINT32_MAX,UINT64_MAX,0,64,0,16,&addr,&avail));
+   assert(mt6985_bc_plane_address(0x10000,4096,4096,8192,
+          0,1024,0,64,511,16,&addr,&avail) && avail==16);
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

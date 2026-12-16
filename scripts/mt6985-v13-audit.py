@@ -119,6 +119,11 @@ def validate(root, full):
               ["const uint32_t row_B = DIV_ROUND_UP(row_px, 4) * blk_B;"])
         if bc.count("mt6985_bc_axis(offset.x") != 2:
             raise ValueError("BC bounds must cover compute and graphics decoders")
+        bc = check(root, vk + "panvk_vX_cmd_meta.c",
+              ["span > src->available_B", ".available_B = r->addressRange.size",
+               "src_span > src_available || dst_span > dst_available"])
+        if bc.count("mt6985_bc_plane_address(") != 3:
+            raise ValueError("BC plane address coverage incomplete")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")
