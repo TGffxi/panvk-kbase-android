@@ -47,6 +47,43 @@ def instrument(src):
         src = replace_one(src, call, call + extra)
     return src
 
+
+# MT6985 device trace: mapper reports one plane, then fd property lookup fails.
+# RC3 android/008 documents auxiliary descriptors before the image dma-buf.
+# Only recover when the first descriptor is unseekable and exactly one
+# other descriptor matches the mapper's full allocation size. Keep layout
+# and all kernel import flags unchanged. No speculative multi-plane mapping.
+FD_ANCHOR = "      fds[i] = raw->data[fd_index];"
+FD_FIX = r'''      if (planes == 1 && i == 0) {
+         off_t original_size = lseek(raw->data[fd_index], 0, SEEK_END);
+         if (original_size < 0 && raw->numFds > 1) {
+            int candidate = -1;
+            unsigned matches = 0;
+            for (int j = 0; j < raw->numFds; j++) {
+               off_t size = lseek(raw->data[j], 0, SEEK_END);
+               if (size > 0 && (uint64_t)size == allocation) {
+                  candidate = j;
+                  matches++;
+               }
+            }
+            static unsigned mt6985_fd_count;
+            unsigned n = __atomic_add_fetch(&mt6985_fd_count, 1, __ATOMIC_RELAXED);
+            if (n <= 8 || (n & (n - 1)) == 0)
+               mesa_logi("[MT6985-WSI] native-fd original_size=%lld allocation=%llu matches=%u selected=%d",
+                         (long long)original_size, (unsigned long long)allocation,
+                         matches, matches == 1 ? candidate : fd_index);
+            if (matches == 1)
+               fd_index = candidate;
+         }
+      }
+      fds[i] = raw->data[fd_index];'''
+
+def fix_native_fd(src):
+    if "native-fd original_size" in src:
+        raise ValueError("Already instrumented native fd")
+    return replace_one(src, FD_ANCHOR, FD_FIX)
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -77,5 +114,8 @@ if __name__ == "__main__":
         out = instrument(target.read_text())
         target.write_text(out)
         print(f"Instrumented {target}: four bounded failure traces")
+        mapper = a.mesa / "src/util/u_gralloc/u_gralloc_fallback.c"
+        mapper.write_text(fix_native_fd(mapper.read_text()))
+        print("MT6985: native single-plane fd selection guarded by allocation size")
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")
