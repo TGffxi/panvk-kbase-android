@@ -240,6 +240,40 @@ def test_sync_release():
     print("MT6985 synchronous release fixture: PASS")
 
 
+
+# V6 device result: 2026-12-16 11:05:02 through 11:06:07,
+# all 16 sampled sync-submit and sync-idle results success, through count
+# 2048; 60 FPS, no GPU hang, white physical display and correct screenshot.
+# Mapper still reports 0x0800000000000072. Request CPU-readable swapchain
+# allocations from Android, a diagnostic hint rather than a forced modifier.
+# Retain V6 completion ordering so layout is the only new variable.
+GRALLOC0_ANCHOR = "   return setup_gralloc0_usage(format, imageUsage, grallocUsage);"
+GRALLOC0_FIX = "   VkResult result = setup_gralloc0_usage(format, imageUsage, grallocUsage);\n   if (result != VK_SUCCESS)\n      return result;\n   struct vk_device *dev = vk_device_from_handle(device);\n   if (dev->copy_sync_payloads == NULL) {\n      *grallocUsage |= GRALLOC_USAGE_SW_READ_OFTEN;\n      mesa_logi(\"[MT6985-WSI] gralloc0 CPU-readable request usage=0x%x\",\n                (unsigned)*grallocUsage);\n   }\n   return VK_SUCCESS;"
+GRALLOC1_ANCHOR = "   /* for front buffer rendering */\n   if (swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)"
+GRALLOC1_FIX = "   /* Ask the allocator for CPU-readable backing; never rewrite the\n    * modifier it actually returns. Leave shared front buffers alone. */\n   struct vk_device *dev = vk_device_from_handle(device);\n   if (dev->copy_sync_payloads == NULL &&\n       !(swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)) {\n      *grallocConsumerUsage |= GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN;\n      mesa_logi(\"[MT6985-WSI] gralloc1 CPU-readable request consumer=0x%llx producer=0x%llx\",\n                (unsigned long long)*grallocConsumerUsage,\n                (unsigned long long)*grallocProducerUsage);\n   }\n\n   /* for front buffer rendering */\n   if (swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)"
+
+def fix_gralloc_usage(src):
+    if "gralloc1 CPU-readable request" in src:
+        raise ValueError("Already patched gralloc usage")
+    return replace_one(replace_one(src, GRALLOC0_ANCHOR, GRALLOC0_FIX),
+                       GRALLOC1_ANCHOR, GRALLOC1_FIX)
+
+def test_gralloc_usage():
+    out = fix_gralloc_usage(GRALLOC0_ANCHOR + "\n" + GRALLOC1_ANCHOR)
+    assert out.count("GRALLOC_USAGE_SW_READ_OFTEN") == 1
+    assert out.count("GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN") == 1
+    assert out.count("CPU-readable request") == 2
+    assert out.count("dev->copy_sync_payloads == NULL") == 2
+    assert "!(swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)" in out
+    try:
+        fix_gralloc_usage(out)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Double gralloc application not rejected")
+    print("MT6985 CPU-readable swapchain fixture: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -261,6 +295,7 @@ def test_patch(path):
     test_release()
     test_kbase_copy()
     test_sync_release()
+    test_gralloc_usage()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -279,7 +314,8 @@ if __name__ == "__main__":
         mapper.write_text(fix_native_fd(mapper.read_text()))
         print("MT6985: native single-plane fd selection guarded by allocation size")
         runtime = a.mesa / "src/vulkan/runtime/vk_android.c"
-        runtime.write_text(fix_sync_release(fix_release(fix_anb_import(runtime.read_text()))))
+        runtime.write_text(fix_gralloc_usage(fix_sync_release(fix_release(fix_anb_import(runtime.read_text())))))
+        print("MT6985 V7: request CPU-readable swapchain buffers; preserve actual modifier")
         print("MT6985 V6: ordered waits and verified idle before native release")
         print("MT6985: release stage trace and completion-checked export fallback")
         dev = a.mesa / "src/panfrost/vulkan/panvk_vX_device.c"
