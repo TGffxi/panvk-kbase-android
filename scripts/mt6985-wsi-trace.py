@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Instrument the RC3 Android WSI path; no functional or import-flag changes."""
+"""Instrument and repair RC3 Android WSI; keep kernel import flags unchanged."""
 import argparse
 from pathlib import Path
 
@@ -127,6 +127,53 @@ def fix_anb_import(src):
     return replace_one(src, ANB_ANCHOR, ANB_FIX)
 
 
+
+# V3 hardware result, 2026-12-16 10:03:49–10:04:01:
+# ANB import selected=1 and kbase DMA-BUF import succeeds; no CreateSwapchain
+# or GetMemoryFdProperties errors. QueueSignalReleaseImageANDROID now fails
+# with VK_ERROR_UNKNOWN (-13). Do not assume which internal stage returns it.
+# Trace init/submit/copy/export; use a synchronous fallback ONLY on UNKNOWN
+# from export after a successful actual queue submit and successful idle wait.
+# This is a diagnostic tradeoff (serialization), not the final async fix.
+RELEASE_START = "VKAPI_ATTR VkResult VKAPI_CALL\nvk_common_QueueSignalReleaseImageANDROID("
+RELEASE_END = "\n#if ANDROID_API_LEVEL >= 26"
+RELEASE_INIT = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS)\n      return result;"
+RELEASE_SUBMIT = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS)\n      return result;"
+RELEASE_EXPORT = "   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                   &get_fd, pNativeFenceFd);"
+RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u\",\n                stage, (int)result, n);\n}\n\n"
+RELEASE_INIT_FIX = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS) {\n      static unsigned init_errors;\n      mt6985_release_trace(\"init\", result, &init_errors);\n      return result;\n   }"
+RELEASE_SUBMIT_FIX = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS) {\n      static unsigned submit_errors;\n      mt6985_release_trace(device->copy_sync_payloads ? \"copy\" : \"submit\",\n                           result, &submit_errors);\n      return result;\n   }"
+RELEASE_EXPORT_FIX = "   int exported_fd = -1;\n   result = device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                     &get_fd, &exported_fd);\n   if (result == VK_SUCCESS) {\n      *pNativeFenceFd = exported_fd;\n      return VK_SUCCESS;\n   }\n\n   static unsigned export_errors;\n   mt6985_release_trace(\"export\", result, &export_errors);\n   /* GetSemaphoreFd may have exported an fd before failing to reset the\n    * private semaphore. Do not hand an fd from a failed operation to Android. */\n   if (exported_fd >= 0)\n      close(exported_fd);\n\n   /* Only recover the observed UNKNOWN error after a real, successful\n    * QueueSubmit2. Never claim completion after a failed submit or copy.\n    * AOSP allows -1 when the queue is idle and the waits are complete.\n    * https://source.android.com/docs/core/graphics/implement-vulkan */\n   if (result != VK_ERROR_UNKNOWN || device->copy_sync_payloads != NULL)\n      return result;\n\n   result = device->dispatch_table.QueueWaitIdle(_queue);\n   static unsigned idle_results;\n   mt6985_release_trace(\"wait-idle\", result, &idle_results);\n   if (result != VK_SUCCESS)\n      return result;\n\n   /* The queue no longer references this private semaphore; replace it\n    * rather than reusing a possibly still-signaled payload. */\n   device->dispatch_table.DestroySemaphore(vk_device_to_handle(device),\n                                           queue->anb_semaphore, NULL);\n   queue->anb_semaphore = VK_NULL_HANDLE;\n   *pNativeFenceFd = -1;\n   return VK_SUCCESS;"
+
+def fix_release(src):
+    if "mt6985_release_trace" in src:
+        raise ValueError("Already patched release")
+    if src.count(RELEASE_START) != 1:
+        raise ValueError("Expected exactly one native release function")
+    start = src.index(RELEASE_START)
+    end = src.index(RELEASE_END, start)
+    fn = src[start:end]
+    fn = replace_one(fn, RELEASE_INIT, RELEASE_INIT_FIX)
+    fn = replace_one(fn, RELEASE_SUBMIT, RELEASE_SUBMIT_FIX)
+    fn = replace_one(fn, RELEASE_EXPORT, RELEASE_EXPORT_FIX)
+    return src[:start] + RELEASE_HELPER + fn + src[end:]
+
+def test_release():
+    fixture = RELEASE_START + "\\n" + RELEASE_INIT + "\\n" + RELEASE_SUBMIT + "\\n" + RELEASE_EXPORT + RELEASE_END
+    out = fix_release(fixture)
+    assert out.count("QueueWaitIdle(_queue)") == 1
+    assert out.index("result = device->dispatch_table.QueueWaitIdle") < out.index("queue->anb_semaphore = VK_NULL_HANDLE")
+    assert out.index("queue->anb_semaphore = VK_NULL_HANDLE") < out.index("*pNativeFenceFd = -1")
+    assert "if (result != VK_ERROR_UNKNOWN || device->copy_sync_payloads != NULL)" in out
+    try:
+        fix_release(out)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Double release application not rejected")
+    print("MT6985 release fixture: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -145,6 +192,7 @@ def test_patch(path):
         raise AssertionError("Double application not rejected")
     assert fix_anb_import(ANB_ANCHOR).count("ANB import selected") == 1
     assert fix_native_fd(FD_ANCHOR).count("native-fd original_size") == 1
+    test_release()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -163,7 +211,8 @@ if __name__ == "__main__":
         mapper.write_text(fix_native_fd(mapper.read_text()))
         print("MT6985: native single-plane fd selection guarded by allocation size")
         runtime = a.mesa / "src/vulkan/runtime/vk_android.c"
-        runtime.write_text(fix_anb_import(runtime.read_text()))
+        runtime.write_text(fix_release(fix_anb_import(runtime.read_text())))
+        print("MT6985: release stage trace and completion-checked export fallback")
         print("MT6985: ANB import reuses validated mapper fd")
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")
