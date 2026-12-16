@@ -933,6 +933,203 @@ def v14_pool_reuse(s):
         "   pool->transient_bo = NULL;\n   pool->transient_offset = 0;"))
 
 
+
+# V14 block 3: identify GPU VA lifetime without dereferencing freed objects.
+# Use the actual Kbase-assigned VA (not CPU mmap address or a DMA-BUF fd).
+# The history records retirement initiation, not successful kernel unmap.
+VA_TRACK_HELPER = """static void
+mt6985_va_track(struct kbase_kmod_dev *kd, struct kbase_kmod_bo *bo)
+{
+   simple_mtx_lock(&kd->mt6985_va_lock);
+   bo->mt6985_prev = NULL;
+   bo->mt6985_next = kd->mt6985_live;
+   if (kd->mt6985_live)
+      kd->mt6985_live->mt6985_prev = bo;
+   kd->mt6985_live = bo;
+   simple_mtx_unlock(&kd->mt6985_va_lock);
+}
+
+static void
+mt6985_va_untrack(struct kbase_kmod_dev *kd, struct kbase_kmod_bo *bo)
+{
+   simple_mtx_lock(&kd->mt6985_va_lock);
+   if (kd->mt6985_hint == bo)
+      kd->mt6985_hint = NULL;
+   if (bo->mt6985_prev)
+      bo->mt6985_prev->mt6985_next = bo->mt6985_next;
+   else
+      kd->mt6985_live = bo->mt6985_next;
+   if (bo->mt6985_next)
+      bo->mt6985_next->mt6985_prev = bo->mt6985_prev;
+   mt6985_va_retire(&kd->mt6985_retired, bo->gpu_va, bo->base.size);
+   bo->mt6985_prev = bo->mt6985_next = NULL;
+   simple_mtx_unlock(&kd->mt6985_va_lock);
+}
+
+/* 2: fully within tracked live BO; 1: start in live BO, extent exceeds it;
+ * -1: recently retiring BO; 0: unknown (e.g. kernel-owned heap or alias).
+ * A live match always takes precedence over retired addresses after reuse.
+ * Snapshot only scalar metadata while locked; never return a BO pointer. */
+static int
+mt6985_va_lookup(struct kbase_kmod_dev *kd, uint64_t addr, uint64_t bytes,
+                 struct mt6985_va_record *out)
+{
+   int result = 0;
+   simple_mtx_lock(&kd->mt6985_va_lock);
+   struct kbase_kmod_bo *hint = kd->mt6985_hint;
+   if (hint && mt6985_va_contains(hint->gpu_va, hint->base.size, addr, bytes)) {
+      *out = (struct mt6985_va_record){hint->gpu_va, hint->base.size};
+      result = 2;
+   } else {
+      for (struct kbase_kmod_bo *bo = kd->mt6985_live; bo;
+           bo = bo->mt6985_next) {
+         if (!mt6985_va_contains(bo->gpu_va, bo->base.size, addr, 1))
+            continue;
+         *out = (struct mt6985_va_record){bo->gpu_va, bo->base.size};
+         result = 1;
+         if (mt6985_va_contains(bo->gpu_va, bo->base.size, addr, bytes)) {
+            kd->mt6985_hint = bo;
+            result = 2;
+            break;
+         }
+      }
+   }
+   if (!result && mt6985_va_recent(&kd->mt6985_retired, addr, out))
+      result = -1;
+   simple_mtx_unlock(&kd->mt6985_va_lock);
+   return result;
+}
+
+void
+kbase_kmod_mt6985_log_va(struct pan_kmod_dev *dev, const char *why,
+                       uint64_t addr, uint64_t bytes)
+{
+   struct kbase_kmod_dev *kd = container_of(dev, struct kbase_kmod_dev, base);
+   if (!kd->is_csf || !addr || !bytes)
+      return;
+   struct mt6985_va_record r = {0};
+   int result = mt6985_va_lookup(kd, addr, bytes, &r);
+   mesa_loge("MT6985 V14 VA %s: addr=0x%llx bytes=%llu match=%d base=0x%llx size=%llu (not residency)",
+             why, (unsigned long long)addr, (unsigned long long)bytes, result,
+             (unsigned long long)r.base, (unsigned long long)r.size);
+}
+
+bool
+kbase_kmod_mt6985_validate_stream(struct pan_kmod_dev *dev,
+                                 uint64_t addr, uint32_t bytes)
+{
+   struct kbase_kmod_dev *kd = container_of(dev, struct kbase_kmod_dev, base);
+   if (!kd->is_csf)
+      return true;
+   struct mt6985_va_record r = {0};
+   int result = mt6985_va_lookup(kd, addr, bytes, &r);
+   if (result == 2)
+      return true;
+   /* Do not reject unknown/retiring matches: an alias or kernel allocation
+    * may not appear in our registry. Only reject a known overrun. */
+   static unsigned misses;
+   unsigned n = __atomic_add_fetch(&misses, 1, __ATOMIC_RELAXED);
+   if (result == 1 || n <= 8 || !(n & (n - 1)))
+      mesa_loge("MT6985 V14 CS VA: addr=0x%llx bytes=%u match=%d base=0x%llx size=%llu count=%u",
+                (unsigned long long)addr, bytes, result,
+                (unsigned long long)r.base, (unsigned long long)r.size, n);
+   return result != 1;
+}
+
+"""
+
+def v14_va_tracking(s):
+    if '#include "mt6985_memory_policy.h"' not in s:
+        s = once(s, '#include "pan_kmod_backend.h"',
+                 '#include "pan_kmod_backend.h"\n#include "mt6985_memory_policy.h"')
+    s = once(s, "   } mt6985_stats;", """   } mt6985_stats;
+   simple_mtx_t mt6985_va_lock;
+   struct kbase_kmod_bo *mt6985_live, *mt6985_hint;
+   struct mt6985_va_history mt6985_retired;""")
+    s = once(s, "   bool mt6985_tracked;", """   bool mt6985_tracked;
+   struct kbase_kmod_bo *mt6985_prev, *mt6985_next;""")
+    s = once(s, "static void\nmt6985_bo_report(", VA_TRACK_HELPER +
+             "static void\nmt6985_bo_report(")
+    s = once(s, "   bo->mt6985_tracked = true;", """   bo->mt6985_tracked = true;
+   mt6985_va_track(kd, bo);""")
+    s = once(s, "   bo->mt6985_tracked = false;", """   mt6985_va_untrack(kd, bo);
+   bo->mt6985_tracked = false;""")
+    s = once(s, "   simple_mtx_init(&kbase_dev->kcpu.lock, mtx_plain);",
+             """   simple_mtx_init(&kbase_dev->kcpu.lock, mtx_plain);
+   simple_mtx_init(&kbase_dev->mt6985_va_lock, mtx_plain);
+   kbase_dev->mt6985_live = kbase_dev->mt6985_hint = NULL;
+   memset(&kbase_dev->mt6985_retired, 0, sizeof(kbase_dev->mt6985_retired));""")
+    # Failure paths already destroy kcpu.lock after pan_kmod_dev_cleanup.
+    # Device destroy is different; keep the registry lock through cleanup.
+    old = "      simple_mtx_destroy(&kbase_dev->kcpu.lock);"
+    if not s.count(old):
+        raise ValueError("Kbase failure cleanup anchor missing")
+    s = s.replace(old, old + "\n      simple_mtx_destroy(&kbase_dev->mt6985_va_lock);")
+    return function(s, "kbase_kmod_dev_destroy", lambda b: once(b,
+        "   pan_kmod_dev_cleanup(dev);",
+        "   pan_kmod_dev_cleanup(dev);\n   simple_mtx_destroy(&kbase_dev->mt6985_va_lock);"))
+
+def v14_va_header(s):
+    return once(s, "bool kbase_kmod_supports_dmabuf(const struct pan_kmod_dev *dev);",
+        """bool kbase_kmod_supports_dmabuf(const struct pan_kmod_dev *dev);
+void kbase_kmod_mt6985_log_va(struct pan_kmod_dev *dev, const char *why,
+                            uint64_t addr, uint64_t bytes);
+bool kbase_kmod_mt6985_validate_stream(struct pan_kmod_dev *dev,
+                                      uint64_t addr, uint32_t bytes);""")
+
+def v14_va_queue(s):
+    s = function(s, "kbase_subqueue_emit_job", lambda b: once(b,
+        '   if (kbase_kmod_csf_has_error(dev->kmod.dev))\n      return vk_queue_set_lost(&queue->vk,\n                               "kbase: CSF error before ring emission");',
+        '''   if (kbase_kmod_csf_has_error(dev->kmod.dev))
+      return vk_queue_set_lost(&queue->vk,
+                               "kbase: CSF error before ring emission");
+   if (!kbase_kmod_mt6985_validate_stream(dev->kmod.dev, stream_addr, stream_size))
+      return vk_queue_set_lost(&queue->vk, "kbase: CS stream exceeds live BO");'''))
+    s = function(s, "kbase_log_subqueue_state", lambda b: once(b,
+        '   /* Capture surrounding cache lines, not merely the last emitted CALL.',
+        '''   struct pan_kmod_dev *kmod = to_panvk_device(queue->vk.base.device)->kmod.dev;
+   uint64_t candidate = ((uint64_t)cs_fault_hi << 32) | cs_fault_lo;
+   if (candidate)
+      kbase_kmod_mt6985_log_va(kmod, "raw fault INFO candidate", candidate, 1);
+   if (subq->kbase.last_stream_size)
+      kbase_kmod_mt6985_log_va(kmod, "last emitted CS (not fault attribution)",
+                              subq->kbase.last_stream_addr,
+                              subq->kbase.last_stream_size);
+   /* Capture surrounding cache lines, not merely the last emitted CALL.'''))
+    return function(s, "panvk_queue_submit_ioctl_kbase", lambda b: once(b,
+        "   u_foreach_bit(i, touched)\n      kbase_subqueue_publish(queue, i);",
+        """   u_foreach_bit(i, touched) {
+      if (kbase_kmod_csf_has_error(dev->kmod.dev))
+         return vk_queue_set_lost(&queue->vk, "kbase: CSF error before publish");
+      kbase_subqueue_publish(queue, i);
+   }
+   if (kbase_kmod_csf_has_error(dev->kmod.dev))
+      return vk_queue_set_lost(&queue->vk, "kbase: CSF error after publish");"""))
+
+def v14_kick_retry(s):
+    return function(s, "kbase_kmod_csf_queue_kick", lambda b: once(b,
+        '''   if (ioctl(dev->fd, KBASE_IOCTL_CS_QUEUE_KICK, &kick)) {
+      mesa_loge("kbase: KBASE_IOCTL_CS_QUEUE_KICK failed: %s",
+                strerror(errno));
+      return -1;
+   }''',
+        '''   int ret;
+   do {
+      ret = ioctl(dev->fd, KBASE_IOCTL_CS_QUEUE_KICK, &kick);
+   } while (ret < 0 && errno == EINTR);
+   if (ret) {
+      int saved = errno;
+      struct kbase_kmod_dev *kd = container_of(dev, struct kbase_kmod_dev, base);
+      /* Only definitive fd/device failures latch lost state. Other errors
+       * retain the existing retry/wait behaviour; no speculative resubmit. */
+      if (saved == EIO || saved == ENODEV || saved == ENXIO || saved == EBADF)
+         p_atomic_set(&kd->csf_error, true);
+      mesa_loge("kbase: KBASE_IOCTL_CS_QUEUE_KICK failed: %s", strerror(saved));
+      errno = saved;
+      return -1;
+   }'''))
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -953,6 +1150,10 @@ def apply(root):
                   (vk / "csf/panvk_vX_gpu_queue.c", sync_failure_queue),
                   (vk / "csf/panvk_vX_gpu_queue.c", queue_ring_bounds),
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_fault_snapshot),
+                  (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_va_tracking),
+                  (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_kick_retry),
+                  (root / "src/panfrost/lib/kmod/kbase_kmod.h", v14_va_header),
+                  (vk / "csf/panvk_vX_gpu_queue.c", v14_va_queue),
                   (root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
                   (root / "src/panfrost/lib/kmod/pan_kmod_backend.h", cache_sync_cleanup),
                   (vk / "panvk_image.c", bc_bind_bounds),

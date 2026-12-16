@@ -222,6 +222,32 @@ int main(void)
             assert(mt6985_cache_keep_bytes(&kept,bytes,budget)==fits);
             assert(kept==(fits?used+bytes:used));
          }
+
+   assert(mt6985_va_contains(0x100000000ull, 4096, 0x100000fffull, 1));
+   assert(!mt6985_va_contains(0x100000000ull, 4096, 0x100000fffull, 2));
+   assert(!mt6985_va_contains(0x100000000ull, 4096, 0xfff, 1));
+   assert(mt6985_va_contains(UINT64_MAX - 15, 16, UINT64_MAX, 1));
+   assert(!mt6985_va_contains(UINT64_MAX - 15, 16, UINT64_MAX, 2));
+   assert(!mt6985_va_contains(0x1000, 4096, 0x1000, 0));
+   struct mt6985_va_history history = {0};
+   struct mt6985_va_record record = {0};
+   assert(!mt6985_va_recent(&history, 0x1000, &record));
+   mt6985_va_retire(&history, UINT64_MAX, 2);
+   assert(history.count == 0);
+   for (uint64_t n=1; n<=MT6985_VA_HISTORY_COUNT+3; ++n)
+      mt6985_va_retire(&history, n*4096, 4096);
+   assert(history.count == MT6985_VA_HISTORY_COUNT);
+   assert(!mt6985_va_recent(&history, 4096, &record));
+   assert(mt6985_va_recent(&history, 4*4096+4095, &record));
+   assert(record.base == 4*4096 && record.size == 4096);
+   mt6985_va_retire(&history, 0x100000000ull, 8192);
+   mt6985_va_retire(&history, 0x100000000ull, 4096);
+   assert(mt6985_va_recent(&history, 0x100000010ull, &record));
+   assert(record.size == 4096);
+   for (uint64_t off=0; off<80; ++off)
+      for (uint64_t bytes=0; bytes<80; ++bytes)
+         assert(mt6985_va_contains(0x500000000ull,64,0x500000000ull+off,bytes)
+                == (bytes && off < 64 && bytes <= 64-off));
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

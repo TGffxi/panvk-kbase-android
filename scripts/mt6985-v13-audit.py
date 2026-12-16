@@ -173,6 +173,21 @@ def validate(root, full):
               ["mt6985_pool_better_fit(bo_sz, bytes, best)", "pool->transient_offset = 0;"])
         if "mt6985_cache_keep_bytes(&retained, bytes," not in reset or "MT6985_BIG_CACHE_BUDGET" not in reset:
             raise ValueError("V14 free WLS byte budget missing")
+        check(root, "src/panfrost/lib/kmod/kbase_kmod.c",
+              ["mt6985_va_track(kd, bo);", "mt6985_va_untrack(kd, bo);",
+               "mt6985_va_retire(&kd->mt6985_retired, bo->gpu_va, bo->base.size)",
+               "simple_mtx_init(&kbase_dev->mt6985_va_lock, mtx_plain)",
+               "if (kd->mt6985_hint == bo)", "result != 1",
+               "saved == EIO || saved == ENODEV || saved == ENXIO || saved == EBADF"])
+        check(root, "src/panfrost/lib/kmod/kbase_kmod.h",
+              ["kbase_kmod_mt6985_log_va(", "kbase_kmod_mt6985_validate_stream("])
+        check(root, vk + "csf/panvk_vX_gpu_queue.c",
+              ["kbase_kmod_mt6985_validate_stream(dev->kmod.dev, stream_addr, stream_size)",
+               "CS stream exceeds live BO", "raw fault INFO candidate",
+               "last emitted CS (not fault attribution)", "CSF error before publish",
+               "CSF error after publish"])
+        if queue.index("kbase_kmod_mt6985_validate_stream(dev->kmod.dev") > queue.index("kbase_subqueue_reserve_ring(queue, subqueue)", queue.index("kbase: CSF error before ring emission")):
+            raise ValueError("CS stream validation must precede ring reservation")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

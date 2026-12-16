@@ -332,4 +332,45 @@ mt6985_pool_better_fit(uint64_t need, uint64_t candidate, uint64_t best)
 {
    return candidate >= need && candidate < best;
 }
+/* BO VA ranges are half-open. Do not construct base + size: an extent
+ * ending exactly at UINT64_MAX is representable without wrapping. */
+static inline bool
+mt6985_va_contains(uint64_t base, uint64_t size, uint64_t addr, uint64_t bytes)
+{
+   return addr >= base && mt6985_bound_range(base, size, addr - base, bytes);
+}
+#define MT6985_VA_HISTORY_COUNT 256u
+struct mt6985_va_record {
+   uint64_t base, size;
+};
+struct mt6985_va_history {
+   struct mt6985_va_record records[MT6985_VA_HISTORY_COUNT];
+   uint32_t next, count;
+};
+static inline void
+mt6985_va_retire(struct mt6985_va_history *h, uint64_t base, uint64_t size)
+{
+   if (!mt6985_bound_range(base, size, 0, size))
+      return;
+   h->records[h->next] = (struct mt6985_va_record){base, size};
+   h->next = (h->next + 1) % MT6985_VA_HISTORY_COUNT;
+   if (h->count < MT6985_VA_HISTORY_COUNT)
+      ++h->count;
+}
+/* Latest retirement containing the first byte. No retained BO pointer. */
+static inline bool
+mt6985_va_recent(const struct mt6985_va_history *h, uint64_t addr,
+                 struct mt6985_va_record *out)
+{
+   for (uint32_t i = 0; i < h->count; ++i) {
+      uint32_t index = (h->next + MT6985_VA_HISTORY_COUNT - 1 - i) %
+                       MT6985_VA_HISTORY_COUNT;
+      struct mt6985_va_record r = h->records[index];
+      if (mt6985_va_contains(r.base, r.size, addr, 1)) {
+         *out = r;
+         return true;
+      }
+   }
+   return false;
+}
 #endif
