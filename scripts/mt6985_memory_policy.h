@@ -227,4 +227,25 @@ mt6985_bc_plane_address(uint64_t base, uint64_t first, uint64_t mip,
    return true;
 }
 
+
+/* Check both the allocation's BO capacity and the addressable VA extent
+ * without forming any overflow-prone sum. */
+static inline bool
+mt6985_bound_range(uint64_t base, uint64_t capacity, uint64_t offset,
+                   uint64_t length)
+{
+   return base && length && offset <= capacity &&
+          length <= capacity - offset && offset <= UINT64_MAX - base &&
+          length - 1 <= UINT64_MAX - base - offset;
+}
+
+static inline bool
+mt6985_plane_end(uint64_t first, uint64_t bytes, uint64_t *end)
+{
+   if (!bytes || first > UINT64_MAX - bytes)
+      return false;
+   *end = first + bytes;
+   return true;
+}
+
 #endif

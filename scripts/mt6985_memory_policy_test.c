@@ -123,6 +123,21 @@ int main(void)
           UINT32_MAX,UINT64_MAX,0,64,0,16,&addr,&avail));
    assert(mt6985_bc_plane_address(0x10000,4096,4096,8192,
           0,1024,0,64,511,16,&addr,&avail) && avail==16);
+   uint64_t plane_end = 0;
+   assert(mt6985_plane_end(4096,8192,&plane_end) && plane_end==12288);
+   assert(!mt6985_plane_end(UINT64_MAX,1,&plane_end));
+   assert(!mt6985_plane_end(0,0,&plane_end));
+   assert(mt6985_bound_range(0x10000,16384,4096,12288));
+   assert(!mt6985_bound_range(0x10000,16383,4096,12288));
+   assert(!mt6985_bound_range(0x10000,16384,UINT64_MAX,1));
+   assert(!mt6985_bound_range(UINT64_MAX-8,16384,8,2));
+   assert(mt6985_bound_range(UINT64_MAX-8,16384,8,1));
+   assert(!mt6985_bound_range(0,16384,0,1));
+   for (uint64_t cap=1;cap<=64;++cap)
+      for (uint64_t off=0;off<=65;++off)
+         for (uint64_t len=0;len<=65;++len)
+            assert(mt6985_bound_range(4096,cap,off,len)==
+                   (len>0 && off+len<=cap));
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

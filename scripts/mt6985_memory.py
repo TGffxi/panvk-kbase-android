@@ -629,6 +629,33 @@ def bc_bounds(s):
     return s
 
 
+
+def bc_bind_bounds(s):
+    s = once(s, '#include "panvk_device.h"',
+             '#include "panvk_device.h"\n#include "mt6985_memory_policy.h"')
+    # All checks run before either plane is bound or CRC memory initialized.
+    # BC emulation allocates its raw and decoded planes in one BO.
+    s = once(s, """   assert(mem);
+   if (is_disjoint(image)) {""", """   if (!mem || !mem->bo)
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   if (image->bc_emul) {
+      const struct pan_image_layout *raw = &image->planes[0].plane.layout;
+      const struct pan_image_layout *dec = &image->bc_decoded.plane.layout;
+      uint64_t raw_end, dec_end;
+      if (is_disjoint(image) || image->plane_count != 1 ||
+          !mt6985_plane_end(raw->slices[0].offset_B, raw->data_size_B,
+                            &raw_end) ||
+          !mt6985_plane_end(dec->slices[0].offset_B, dec->data_size_B,
+                            &dec_end) ||
+          dec->slices[0].offset_B < raw_end ||
+          !mt6985_bound_range(mem->addr.dev, pan_kmod_bo_size(mem->bo),
+                               offset, MAX2(raw_end, dec_end)))
+         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   }
+   if (is_disjoint(image)) {""")
+    return s
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -644,7 +671,8 @@ def apply(root):
         changes[vk / f"csf/panvk_vX_cmd_{f}.c"] = lambda s: once(s, TSD_COPY_OLD, TSD_COPY_NEW)
     # Calculate every change before writing any file; fail on source drift.
     updates = {p: fn(p.read_text()) for p, fn in changes.items()}
-    for p, fn in ((vk / "panvk_vX_cmd_meta.c", bc_bounds),
+    for p, fn in ((vk / "panvk_image.c", bc_bind_bounds),
+                  (vk / "panvk_vX_cmd_meta.c", bc_bounds),
                   (root / "src/panfrost/libpan/draw_helper.cl", geometry_kernel),
                   (vk / "csf/panvk_vX_cmd_draw.c", geometry_draw),
                   (vk / "panvk_mempool.c", mempool_bounds),

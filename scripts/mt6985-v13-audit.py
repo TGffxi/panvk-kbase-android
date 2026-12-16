@@ -124,6 +124,13 @@ def validate(root, full):
                "src_span > src_available || dst_span > dst_available"])
         if bc.count("mt6985_bc_plane_address(") != 3:
             raise ValueError("BC plane address coverage incomplete")
+        image = check(root, vk + "panvk_image.c",
+              ["mt6985_bound_range(mem->addr.dev, pan_kmod_bo_size(mem->bo)",
+               "dec->slices[0].offset_B < raw_end", "mt6985_plane_end(raw->slices[0].offset_B",
+               "mt6985_plane_end(dec->slices[0].offset_B"])
+        binding = image.index("mt6985_bound_range(mem->addr.dev")
+        if image.index("panvk_image_plane_bind_mem(dev, &image->planes[plane]", binding) <= binding:
+            raise ValueError("BC range check must precede binding")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")
