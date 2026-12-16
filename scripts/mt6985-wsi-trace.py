@@ -383,6 +383,39 @@ def ra_patch_paths():
             raise ValueError("RA rollback patch scope changed: " + str(patch))
     return patches
 
+# Patch 153 selects multiple spills against a graph built before the
+# first rewrite. Rebuild after one compute spill. Preserve the final
+# half of the pass budget for the original batched convergence path.
+SPILL_END = """                                 bi_get_index(l->failed[f]));
+            spilled++;"""
+SPILL_CONTROL = SPILL_END + """
+            if (ctx->stage == MESA_SHADER_COMPUTE && iter_count < max_iters / 2) {
+               if (l->failed_count > 1 && (iter_count == 1 ||
+                   !(iter_count & (iter_count - 1))))
+                  mesa_logi("MT6985 V14.2 compute rebuild pass=%u failed=%u nodes=%u tls=%u",
+                            (unsigned)iter_count, (unsigned)l->failed_count,
+                            (unsigned)ctx->ssa_alloc, (unsigned)spill_count);
+               break;
+            }"""
+
+def compute_control(src):
+    if "MT6985 V14.2 compute rebuild" in src:
+        raise ValueError("duplicate compute control")
+    return replace_one(src, SPILL_END, SPILL_CONTROL)
+
+def trace_cleanup(src):
+    src = replace_one(src, '#include "util/u_hexdump.h"',
+                      '#include "util/u_hexdump.h"\n#include "util/log.h"')
+    return replace_one(src, "   ralloc_free(ctx);", """   const bool mt_trace = ctx->stage == MESA_SHADER_COMPUTE &&
+                         (ctx->ssa_alloc >= 8192 || ctx->info.tls_size >= 1024);
+   if (mt_trace)
+      mesa_logi("MT6985 V14.2 compute cleanup begin nodes=%u tls=%u blocks=%u",
+                (unsigned)ctx->ssa_alloc, (unsigned)ctx->info.tls_size,
+                (unsigned)ctx->num_blocks);
+   ralloc_free(ctx);
+   if (mt_trace)
+      mesa_logi("MT6985 V14.2 compute cleanup end");""")
+
 def rollback_ra(mesa):
     import subprocess
     target = mesa / RA_PATH
@@ -397,7 +430,9 @@ def rollback_ra(mesa):
             cmd = ["git", "-C", str(mesa.resolve()), "apply", "--reverse"]
             subprocess.run(cmd + ["--check", str(patch)], check=True)
             subprocess.run(cmd + [str(patch)], check=True)
-        target.write_text(trace_ra_baseline(target.read_text()))
+        target.write_text(compute_control(trace_ra_baseline(target.read_text())))
+        compiler = target.with_name("bifrost_compile.c")
+        compiler.write_text(trace_cleanup(compiler.read_text()))
     except BaseException:
         target.write_bytes(before)
         raise
@@ -405,6 +440,13 @@ def rollback_ra(mesa):
 
 def test_ra_baseline():
     assert len(ra_patch_paths()) == 3
+    assert compute_control(SPILL_END) == SPILL_CONTROL
+    for bad in ("", SPILL_END * 2, SPILL_CONTROL):
+        try:
+            compute_control(bad)
+        except ValueError:
+            continue
+        raise AssertionError("compute spill anchor drift accepted")
     fixture = '#include "util/u_memory.h"\n' + RA_ENTRY + "\n}"
     out = trace_ra_baseline(fixture)
     assert out.count("[MT6985-V13] LCRA baseline") == 1

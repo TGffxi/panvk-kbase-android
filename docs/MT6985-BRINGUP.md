@@ -231,3 +231,23 @@ The new array fixture uses synthetic padded offsets, not GPU readback.
 Android ARM64 build 49926930203 succeeded for 7643ffdd804aa96bdbbfc0e63a32d1aa5191eeb5.
 Outer artifact 17059606497 SHA256 f4af08448816a41419ab13d00cb3f70f041495321195cc5783c0bee2f367327e.
 The workflow filename retains V14. Select V14.1 BC control in loader metadata.
+
+### V14.2 compute spill control
+
+V14.1 retest confirmed the package and AFRC bypass. Intro visible, second
+codec 9253 DQout. First CPU crash report at 00:26:25.406 predates the
+4096 TLS generation at 27.576 and CSF report at 30.146. V14.1 ELF
+2c3fc8092f01019a9b5bd947a172a0c48423b108 resolves LR-4 (0x12fcb74)
+to unsafe_free's destructor dispatch, with a non-executable Mali mapping
+as destination. Two recursive returns then bi_compile_variant, compute
+pipeline creation. The invalid header is observed at teardown. The writer
+and relationship to 0xc1 remain unknown. All 30 pending stream ranges
+matched live BO extents, which says nothing about referenced data residency.
+
+Test a single change to patch 153. Recompute interference after one compute
+spill so subsequent choices see the rewritten instructions and temporaries.
+Leave the second half of the existing iteration budget available for batch
+spilling. Other stages unchanged. Potentially slower. Trace rebuilds and
+large compute teardown by thread. No suppression of destructors or errors.
+No proof of a spill bug. If the rebuild marker is absent the control has
+not demonstrated a multi-failure case. Keep V14.1 WSI and BC behavior.
