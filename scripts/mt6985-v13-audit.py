@@ -216,6 +216,7 @@ def validate(root, full):
             raise ValueError("unsafe fault decode replacement incomplete")
         check(root, "src/panfrost/lib/kmod/kbase_kmod.c",
               ["fatal group sideband candidate",
+               "MT6985-V14: CSF candidate; V10 WSI retained",
                "int ret = ppoll(&pfd, 1, &ts, NULL);",
                "if (ret < 0 && errno == EINTR)\n      return 0;",
                "if (fence.basep.fd >= 0)\n         close(fence.basep.fd);"])

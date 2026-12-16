@@ -1,20 +1,20 @@
 name: MT6985 RC3 diagnostics
 on:
   push:
-    branches: ['mt6985/rc3-diagnostics', 'mt6985/v13-staging']
+    branches: ['mt6985/rc3-diagnostics', 'mt6985/v13-staging', 'mt6985/v14-staging']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: mt6985-rc3-${{ github.ref }}-${{ github.ref == 'refs/heads/mt6985/v13-staging' && github.sha || 'latest' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/mt6985/v13-staging' }}
+  group: mt6985-rc3-${{ github.ref }}-${{ startsWith(github.ref, 'refs/heads/mt6985/v1') && github.sha || 'latest' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/mt6985/v1') }}
 jobs:
   diagnostic:
-    # Full V13 build only for explicitly marked candidate commits.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/mt6985/rc3-diagnostics' || contains(github.event.head_commit.message, '[V13-build]')
+    # Full staging build only for explicitly marked candidate commits.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/mt6985/rc3-diagnostics' || contains(github.event.head_commit.message, '[V13-build]') || contains(github.event.head_commit.message, '[V14-build]')
     runs-on: ubuntu-24.04
     env:
-      PACKAGE_STEM: ${{ github.ref == 'refs/heads/mt6985/v13-staging' && 'PanVK-MT6985-V13-candidate' || 'PanVK-MT6985-RC3-trace' }}
+      PACKAGE_STEM: ${{ github.ref == 'refs/heads/mt6985/v14-staging' && 'PanVK-MT6985-V14-candidate' || github.ref == 'refs/heads/mt6985/v13-staging' && 'PanVK-MT6985-V13-candidate' || 'PanVK-MT6985-RC3-trace' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +71,9 @@ jobs:
           readelf -h "$so" | grep -q AArch64
           strings "$so" | grep 'MT6985-WSI' > /dev/null
           strings "$so" | grep 'MT6985-V13' > /dev/null
+          if [ "$GITHUB_REF" = refs/heads/mt6985/v14-staging ]; then
+            strings "$so" | grep -F 'MT6985-V14: CSF candidate' > /dev/null
+          fi
           mkdir -p dist/mt6985-diagnostic
           cp "$so" dist/mt6985-diagnostic/
           python3 scripts/mt6985-package.py dist/mt6985-diagnostic
