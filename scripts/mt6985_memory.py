@@ -1130,6 +1130,67 @@ def v14_kick_retry(s):
    }'''))
 
 
+
+# Upstream csf-v11/082 puts the preraster syncs in dedicated event memory.
+# Its selector compared addresses even for absent optional arenas and used
+# an assertion for membership. Reject a bad arena or sync extent in release
+# builds as well, before emitting any GPU memory operation.
+def v14_prerast_sync(s):
+    s = once(s, '#include "mt6985_geometry_policy.h"',
+             '#include "mt6985_geometry_policy.h"\n#include "mt6985_memory_policy.h"')
+    s = function(s, "gpu_prerast_arena_sync", lambda b: once(b,
+        """   const bool tess =
+      arena == panvk_priv_mem_dev_addr(dev->gpu_prerast_tess_arena);
+
+   assert(tess || arena == panvk_priv_mem_dev_addr(dev->gpu_prerast_arena));
+   return dev->gpu_prerast_syncs->addr.dev +
+          (tess ? offsetof(struct panvk_gpu_prerast_syncs, tess_arena)
+                : offsetof(struct panvk_gpu_prerast_syncs, arena));""",
+        """   uint64_t draw = 0, tess = 0, address = 0;
+   if (panvk_priv_mem_check_alloc(dev->gpu_prerast_arena))
+      draw = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+   if (panvk_priv_mem_check_alloc(dev->gpu_prerast_tess_arena))
+      tess = panvk_priv_mem_dev_addr(dev->gpu_prerast_tess_arena);
+   if (!dev->gpu_prerast_syncs ||
+       !mt6985_prerast_sync_address(
+          arena, draw, tess, dev->gpu_prerast_syncs->addr.dev,
+          pan_kmod_bo_size(dev->gpu_prerast_syncs->bo),
+          offsetof(struct panvk_gpu_prerast_syncs, arena),
+          offsetof(struct panvk_gpu_prerast_syncs, tess_arena),
+          sizeof(((struct panvk_gpu_prerast_syncs *)0)->arena),
+          sizeof(((struct panvk_gpu_prerast_syncs *)0)->tess_arena),
+          &address)) {
+      mesa_loge("MT6985 V14: invalid prerast arena/sync extent");
+      return 0;
+   }
+   return address;"""))
+    for name in ("gpu_prerast_acquire_arena", "gpu_prerast_release_arena"):
+        s = function(s, name, lambda b: once(b,
+            "   cs_move64_to(b, addr, gpu_prerast_arena_sync(dev, arena));",
+            """   uint64_t sync = gpu_prerast_arena_sync(dev, arena);
+   if (!sync) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }
+   cs_move64_to(b, addr, sync);"""))
+    return s
+
+def v14_prerast_backing(s):
+    if '#include "mt6985_memory_policy.h"' not in s:
+        s = once(s, '#include "panvk_device.h"',
+                 '#include "panvk_device.h"\n#include "mt6985_memory_policy.h"')
+    return function(s, "alloc_gpu_prerast_arena", lambda b: once(b,
+        "   return (struct panvk_priv_mem){.bo = (uintptr_t)bo};",
+        """   /* The arena is dedicated and fully committed (patch 100); require
+    * its whole requested span to fit its actual BO and 64-bit address. */
+   if (!mt6985_bound_range(bo->addr.dev, pan_kmod_bo_size(bo->bo), 0, size)) {
+      mesa_loge("MT6985 V14: invalid dedicated prerast BO extent");
+      panvk_priv_bo_unref(bo);
+      return (struct panvk_priv_mem){0};
+   }
+   return (struct panvk_priv_mem){.bo = (uintptr_t)bo};"""))
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -1160,6 +1221,8 @@ def apply(root):
                   (vk / "panvk_vX_cmd_meta.c", bc_bounds),
                   (root / "src/panfrost/libpan/draw_helper.cl", geometry_kernel),
                   (vk / "csf/panvk_vX_cmd_draw.c", geometry_draw),
+                  (vk / "csf/panvk_vX_cmd_draw.c", v14_prerast_sync),
+                  (vk / "panvk_vX_device.c", v14_prerast_backing),
                   (vk / "panvk_mempool.c", mempool_bounds),
                   (vk / "panvk_mempool.c", v14_pool_reuse),
                   (vk / "csf/panvk_vX_cmd_dispatch.c", compute_bounds),

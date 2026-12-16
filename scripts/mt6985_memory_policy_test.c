@@ -248,6 +248,25 @@ int main(void)
       for (uint64_t bytes=0; bytes<80; ++bytes)
          assert(mt6985_va_contains(0x500000000ull,64,0x500000000ull+off,bytes)
                 == (bytes && off < 64 && bytes <= 64-off));
+
+   uint64_t sync_addr = 0;
+   const uint64_t draw_va=0x100000000ull,tess_va=0x200000000ull,sync_va=0x300000000ull;
+   assert(mt6985_prerast_sync_address(draw_va,draw_va,0,sync_va,128,0,64,16,16,&sync_addr));
+   assert(sync_addr==sync_va);
+   assert(mt6985_prerast_sync_address(tess_va,draw_va,tess_va,sync_va,128,0,64,16,16,&sync_addr));
+   assert(sync_addr==sync_va+64);
+   assert(!mt6985_prerast_sync_address(0,draw_va,0,sync_va,128,0,64,16,16,&sync_addr));
+   assert(!mt6985_prerast_sync_address(draw_va,draw_va,draw_va,sync_va,128,0,64,16,16,&sync_addr));
+   assert(!mt6985_prerast_sync_address(0x400000000ull,draw_va,tess_va,sync_va,128,0,64,16,16,&sync_addr));
+   assert(!mt6985_prerast_sync_address(tess_va,draw_va,tess_va,sync_va,79,0,64,16,16,&sync_addr));
+   assert(!mt6985_prerast_sync_address(tess_va,draw_va,tess_va,UINT64_MAX-64,128,0,64,16,16,&sync_addr));
+   assert(!mt6985_prerast_sync_address(draw_va,draw_va,tess_va,0,128,0,64,16,16,&sync_addr));
+   for (uint64_t cap=1;cap<=128;++cap)
+      for (uint64_t off=0;off<=128;++off) {
+         bool valid=off<=cap && 16<=cap-off;
+         assert(mt6985_prerast_sync_address(tess_va,draw_va,tess_va,sync_va,cap,0,off,16,16,&sync_addr)==valid);
+         if(valid) assert(sync_addr==sync_va+off);
+      }
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

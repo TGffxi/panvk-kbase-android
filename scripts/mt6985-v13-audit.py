@@ -188,6 +188,15 @@ def validate(root, full):
                "CSF error after publish"])
         if queue.index("kbase_kmod_mt6985_validate_stream(dev->kmod.dev") > queue.index("kbase_subqueue_reserve_ring(queue, subqueue)", queue.index("kbase: CSF error before ring emission")):
             raise ValueError("CS stream validation must precede ring reservation")
+        check(root, vk + "panvk_vX_device.c",
+              ["MT6985 V14: invalid dedicated prerast BO extent",
+               "mt6985_bound_range(bo->addr.dev, pan_kmod_bo_size(bo->bo), 0, size)"])
+        draw = check(root, vk + "csf/panvk_vX_cmd_draw.c",
+              ["mt6985_prerast_sync_address(", "MT6985 V14: invalid prerast arena/sync extent"],
+              ["assert(tess || arena == panvk_priv_mem_dev_addr(dev->gpu_prerast_arena))",
+               "cs_move64_to(b, addr, gpu_prerast_arena_sync(dev, arena));"])
+        if draw.count("uint64_t sync = gpu_prerast_arena_sync(dev, arena);") != 2:
+            raise ValueError("prerast acquire/release range guards missing")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

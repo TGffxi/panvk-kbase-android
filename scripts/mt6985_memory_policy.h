@@ -373,4 +373,24 @@ mt6985_va_recent(const struct mt6985_va_history *h, uint64_t addr,
    }
    return false;
 }
+/* Arena identity must be established before choosing a sync-object field.
+ * Never send a sync instruction to an absent, mismatched or short BO. */
+static inline bool
+mt6985_prerast_sync_address(uint64_t arena, uint64_t draw, uint64_t tess,
+                            uint64_t base, uint64_t capacity,
+                            uint64_t draw_offset, uint64_t tess_offset,
+                            uint64_t draw_size, uint64_t tess_size,
+                            uint64_t *address)
+{
+   if (!arena || (arena != draw && arena != tess) ||
+       (arena == draw && arena == tess))
+      return false;
+   bool is_tess = arena == tess;
+   uint64_t offset = is_tess ? tess_offset : draw_offset;
+   uint64_t bytes = is_tess ? tess_size : draw_size;
+   if (!mt6985_bound_range(base, capacity, offset, bytes))
+      return false;
+   *address = base + offset;
+   return true;
+}
 #endif
