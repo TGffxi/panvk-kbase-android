@@ -249,9 +249,10 @@ def validate(root, full):
             raise ValueError("GPU semaphore fast path: missing cache invalidation")
 
         check(root, "src/panfrost/compiler/bifrost/bi_ra.c",
-              ["[MT6985-V13] LCRA baseline", "MT6985 V14.2 compute rebuild", "ctx->stage == MESA_SHADER_COMPUTE && iter_count < max_iters / 2"], ["lcra_flush_pending", "bi_update_lcra"])
+              ["[MT6985-V13] LCRA baseline", "f < l->failed_count"], ["lcra_flush_pending", "bi_update_lcra", "iter_count < max_iters / 2"])
+        check(root, vk + "panvk_vX_physical_device.c", ["MT6985 V14.3 vertexStores=", "gpu_id == 0xb8a21020u", "mt_vertex,"])
         check(root, "src/panfrost/compiler/bifrost/bifrost_compile.c",
-              ["MT6985 V14.2 compute cleanup begin", "MT6985 V14.2 compute cleanup end"])
+              ["MT6985 V14.3 compute cleanup begin", "MT6985 V14.3 compute cleanup end"])
         check(root, "src/util/u_gralloc/u_gralloc_fallback.c",
               ["[MT6985-V13] fd candidate", "sysconf(_SC_PAGESIZE)",
                "size == rounded", "if (matches == 1)", "rc = -EINVAL;"])

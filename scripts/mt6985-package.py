@@ -16,11 +16,11 @@ fork = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], te
 if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != fork:
     raise SystemExit("Package source commit does not match workflow checkout")
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 V14.2 Compute RA", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-v14.2-compute-ra.1", "vendor": "Mesa",
-    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.2",
+    "schemaVersion": 1, "name": "PanVK MT6985 V14.3 G715", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-v14.3-g715.1", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.3",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "V14.2 diagnostic. Rebuild compute register constraints after individual spills. Keeps BC AFRC off. Compile time may increase. Hardware validation pending.",
+    "description": "V14.3 diagnostic. Restore batched spills and test the G715 vertex store fallback. May increase texture residency. Hardware validation pending.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False

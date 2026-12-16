@@ -383,25 +383,22 @@ def ra_patch_paths():
             raise ValueError("RA rollback patch scope changed: " + str(patch))
     return patches
 
-# Patch 153 selects multiple spills against a graph built before the
-# first rewrite. Rebuild after one compute spill. Preserve the final
-# half of the pass budget for the original batched convergence path.
-SPILL_END = """                                 bi_get_index(l->failed[f]));
-            spilled++;"""
-SPILL_CONTROL = SPILL_END + """
-            if (ctx->stage == MESA_SHADER_COMPUTE && iter_count < max_iters / 2) {
-               if (l->failed_count > 1 && (iter_count == 1 ||
-                   !(iter_count & (iter_count - 1))))
-                  mesa_logi("MT6985 V14.2 compute rebuild pass=%u failed=%u nodes=%u tls=%u",
-                            (unsigned)iter_count, (unsigned)l->failed_count,
-                            (unsigned)ctx->ssa_alloc, (unsigned)spill_count);
-               break;
-            }"""
+# Restrict this diagnostic to the GPU ID reported in both loader probes.
+VERTEX_DEFAULT = "(PAN_ARCH >= 9 && instance->drirc.misc.enable_vertex_pipeline_stores_atomics) ||"
+VERTEX_PROBE = """const bool mt_target = device->kmod.dev->props.gpu_id == 0xb8a21020u;
+   const bool mt_vertex = (!mt_target && PAN_ARCH >= 9 &&
+                           instance->drirc.misc.enable_vertex_pipeline_stores_atomics) ||
+                          instance->drirc.misc.force_enable_shader_atomics;
+   if (mt_target)
+      mesa_logi("MT6985 V14.3 vertexStores=%u forced=%u",
+                (unsigned)mt_vertex, (unsigned)instance->drirc.misc.force_enable_shader_atomics);
 
-def compute_control(src):
-    if "MT6985 V14.2 compute rebuild" in src:
-        raise ValueError("duplicate compute control")
-    return replace_one(src, SPILL_END, SPILL_CONTROL)
+   *features = (struct vk_features){"""
+
+def vertex_control(s):
+    s = replace_one(s, VERTEX_DEFAULT + "\n         instance->drirc.misc.force_enable_shader_atomics,", "mt_vertex,")
+    s = replace_one(s, "*features = (struct vk_features){", VERTEX_PROBE)
+    return '#include "util/log.h"\n' + s
 
 def trace_cleanup(src):
     src = replace_one(src, '#include "util/u_hexdump.h"',
@@ -409,12 +406,12 @@ def trace_cleanup(src):
     return replace_one(src, "   ralloc_free(ctx);", """   const bool mt_trace = ctx->stage == MESA_SHADER_COMPUTE &&
                          (ctx->ssa_alloc >= 8192 || ctx->info.tls_size >= 1024);
    if (mt_trace)
-      mesa_logi("MT6985 V14.2 compute cleanup begin nodes=%u tls=%u blocks=%u",
+      mesa_logi("MT6985 V14.3 compute cleanup begin nodes=%u tls=%u blocks=%u",
                 (unsigned)ctx->ssa_alloc, (unsigned)ctx->info.tls_size,
                 (unsigned)ctx->num_blocks);
    ralloc_free(ctx);
    if (mt_trace)
-      mesa_logi("MT6985 V14.2 compute cleanup end");""")
+      mesa_logi("MT6985 V14.3 compute cleanup end");""")
 
 def rollback_ra(mesa):
     import subprocess
@@ -430,7 +427,7 @@ def rollback_ra(mesa):
             cmd = ["git", "-C", str(mesa.resolve()), "apply", "--reverse"]
             subprocess.run(cmd + ["--check", str(patch)], check=True)
             subprocess.run(cmd + [str(patch)], check=True)
-        target.write_text(compute_control(trace_ra_baseline(target.read_text())))
+        target.write_text(trace_ra_baseline(target.read_text()))
         compiler = target.with_name("bifrost_compile.c")
         compiler.write_text(trace_cleanup(compiler.read_text()))
     except BaseException:
@@ -440,13 +437,14 @@ def rollback_ra(mesa):
 
 def test_ra_baseline():
     assert len(ra_patch_paths()) == 3
-    assert compute_control(SPILL_END) == SPILL_CONTROL
-    for bad in ("", SPILL_END * 2, SPILL_CONTROL):
+    sample = "*features = (struct vk_features){\n" + VERTEX_DEFAULT + "\n         instance->drirc.misc.force_enable_shader_atomics,"
+    assert "mt_vertex," in vertex_control(sample)
+    for bad in ("", sample * 2, vertex_control(sample)):
         try:
-            compute_control(bad)
+            vertex_control(bad)
         except ValueError:
             continue
-        raise AssertionError("compute spill anchor drift accepted")
+        raise AssertionError("vertex feature drift accepted")
     fixture = '#include "util/u_memory.h"\n' + RA_ENTRY + "\n}"
     out = trace_ra_baseline(fixture)
     assert out.count("[MT6985-V13] LCRA baseline") == 1
@@ -902,6 +900,8 @@ if __name__ == "__main__":
         print("MT6985: Kbase uses ordered queue submit instead of DRM copy callback")
         print("MT6985: ANB import reuses validated mapper fd")
         rollback_ra(a.mesa)
+        physical = a.mesa / "src/panfrost/vulkan/panvk_vX_physical_device.c"
+        physical.write_text(vertex_control(physical.read_text()))
         v13_stability(a.mesa)
         v13_memory_fault(a.mesa)
         v13_address_lifetime(a.mesa)

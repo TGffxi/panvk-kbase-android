@@ -251,3 +251,18 @@ spilling. Other stages unchanged. Potentially slower. Trace rebuilds and
 large compute teardown by thread. No suppression of destructors or errors.
 No proof of a spill bug. If the rebuild marker is absent the control has
 not demonstrated a multi-failure case. Keep V14.1 WSI and BC behavior.
+
+### V14.3 G715 control
+
+V14.2 hardware: first decoder 702 DQout, second started without throughput
+stats. Presentation continued. No observed 0xc1 or SIGSEGV. 78 sampled RA
+rebuilds, 36 paired cleanup logs. No world load to validate the crash.
+Restore V14.1 patch 153 batch behavior. Keep the cleanup telemetry.
+Relative to V14.1 the behavioral control is the default vertex store feature
+only on GPU 0xb8a21020. Honor explicit force and log the effective value.
+Check for vertexStores=0 before interpreting results. Fragment features,
+WSI, BC and TLS policies unchanged. Patches 078/119/jm-v9 013 establish
+the feature path. See zenithblue-oss/panvk-kbase-android issue 29 (different
+device and fault) and skoghostz/cherry-native issue 17 (possible increased
+residency on fallback). This is an app-path experiment, not an MMU fix.
+Keep prewarm skip near three seconds and start promptly at the menu.
