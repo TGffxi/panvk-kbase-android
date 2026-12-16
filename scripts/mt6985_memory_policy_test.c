@@ -267,6 +267,20 @@ int main(void)
          assert(mt6985_prerast_sync_address(tess_va,draw_va,tess_va,sync_va,cap,0,off,16,16,&sync_addr)==valid);
          if(valid) assert(sync_addr==sync_va+off);
       }
+
+   assert(mt6985_cs_pending_report(76705,76715)==10);
+   assert(mt6985_cs_pending_report(0,UINT64_MAX)==16);
+   assert(mt6985_cs_pending_report(UINT64_MAX-2,UINT64_MAX)==2);
+   assert(mt6985_cs_pending_report(UINT64_MAX,0)==0);
+   assert(mt6985_cs_pending_report(42,42)==0);
+   for (uint64_t done=0;done<128;++done)
+      for (uint64_t emitted=0;emitted<128;++emitted) {
+         uint64_t n=emitted>done?emitted-done:0;
+         assert(mt6985_cs_pending_report(done,emitted)==(n>16?16:n));
+      }
+   for (uint64_t n=0;n<4096;++n)
+      assert(mt6985_cs_history_index(n)==mt6985_cs_history_index(n+64));
+   assert(mt6985_cs_history_index(UINT64_MAX)==63);
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

@@ -393,4 +393,21 @@ mt6985_prerast_sync_address(uint64_t arena, uint64_t draw, uint64_t tess,
    *address = base + offset;
    return true;
 }
+/* Completion is the GPU seqno, not firmware's fetch cursor. Limit fault
+ * reports to the first 16 outstanding jobs and avoid wrap at UINT64_MAX. */
+#define MT6985_CS_HISTORY_COUNT 64u
+#define MT6985_CS_REPORT_COUNT 16u
+static inline uint32_t
+mt6985_cs_pending_report(uint64_t completed, uint64_t emitted)
+{
+   if (completed >= emitted)
+      return 0;
+   uint64_t count = emitted - completed;
+   return count > MT6985_CS_REPORT_COUNT ? MT6985_CS_REPORT_COUNT : (uint32_t)count;
+}
+static inline uint32_t
+mt6985_cs_history_index(uint64_t seq)
+{
+   return (uint32_t)(seq % MT6985_CS_HISTORY_COUNT);
+}
 #endif

@@ -197,6 +197,15 @@ def validate(root, full):
                "cs_move64_to(b, addr, gpu_prerast_arena_sync(dev, arena));"])
         if draw.count("uint64_t sync = gpu_prerast_arena_sync(dev, arena);") != 2:
             raise ValueError("prerast acquire/release range guards missing")
+        check(root, vk + "csf/panvk_queue.h", ["mt6985_jobs[64]"])
+        check(root, vk + "csf/panvk_vX_gpu_queue.c",
+              ["mt6985_cs_pending_report(completed, emitted)",
+               "mt6985_cs_history_index(subq->kbase.emitted_jobs)",
+               "mt6985_jobs[index].seqno != seq",
+               "pending CS candidate", "cqs_ret < 0 ? remaining : 0",
+               "fatal CSF event during fence wait"])
+        check(root, "src/panfrost/lib/kmod/kbase_kmod.c",
+              ["fatal group sideband candidate"])
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

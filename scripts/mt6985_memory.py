@@ -1191,6 +1191,98 @@ def v14_prerast_backing(s):
    return (struct panvk_priv_mem){.bo = (uintptr_t)bo};"""))
 
 
+
+# V14 block 5: identify pending jobs rather than confusing the last
+# emitted CALL with the first incomplete submission. Keep only scalar
+# metadata in the queue, not references to command buffers or BOs.
+def v14_job_header(s):
+    s = once(s, "      uint64_t last_stream_addr;", """      uint64_t last_stream_addr;
+      struct {
+         uint64_t seqno, insert, stream_addr;
+         uint32_t stream_size, ring_size;
+      } mt6985_jobs[64];""")
+    return s
+
+def v14_job_history(s):
+    s = function(s, "kbase_subqueue_emit_job", lambda b: once(b,
+        "   subq->kbase.emitted_jobs++;",
+        """   subq->kbase.emitted_jobs++;
+   uint32_t history = mt6985_cs_history_index(subq->kbase.emitted_jobs);
+   STATIC_ASSERT(ARRAY_SIZE(subq->kbase.mt6985_jobs) == MT6985_CS_HISTORY_COUNT);
+   subq->kbase.mt6985_jobs[history].seqno = subq->kbase.emitted_jobs;
+   subq->kbase.mt6985_jobs[history].insert = subq->kbase.insert - padded_size;
+   subq->kbase.mt6985_jobs[history].stream_addr = stream_addr;
+   subq->kbase.mt6985_jobs[history].stream_size = stream_size;
+   subq->kbase.mt6985_jobs[history].ring_size = padded_size;"""))
+    return function(s, "kbase_log_subqueue_state", lambda b: once(b,
+        "   /* Capture surrounding cache lines, not merely the last emitted CALL.",
+        """   uint64_t completed = cell->seqno;
+   uint64_t emitted = subq->kbase.emitted_jobs;
+   uint32_t pending = mt6985_cs_pending_report(completed, emitted);
+   for (uint32_t i = 0; i < pending; ++i) {
+      uint64_t seq = completed + 1 + i;
+      uint32_t index = mt6985_cs_history_index(seq);
+      if (subq->kbase.mt6985_jobs[index].seqno != seq) {
+         mesa_loge("MT6985 V14 pending CS: subqueue=%u seq=%" PRIu64 " history unavailable",
+                   subqueue, seq);
+         continue;
+      }
+      uint64_t start = subq->kbase.mt6985_jobs[index].insert;
+      uint32_t bytes = subq->kbase.mt6985_jobs[index].ring_size;
+      uint64_t va = subq->kbase.mt6985_jobs[index].stream_addr;
+      uint32_t size = subq->kbase.mt6985_jobs[index].stream_size;
+      bool fetched = extract >= start && extract - start >= bytes;
+      mesa_loge("MT6985 V14 pending CS: subqueue=%u seq=%" PRIu64
+                " ring_start=%" PRIu64 " ring_bytes=%u stream=0x%" PRIx64
+                "/%u fetched=%u (not execution completion)",
+                subqueue, seq, start, bytes, va, size, fetched);
+      kbase_kmod_mt6985_log_va(kmod, "pending CS candidate", va, size);
+   }
+   /* Capture surrounding cache lines, not merely the last emitted CALL."""))
+
+def v14_wait_events(s):
+    # A pending KCPU fence normally times out every 20 ms while a job is
+    # executing. Previously only the unavailable-fence path consumed CSF
+    # notifications, so a valid but unsignalled fence could hide a fatal
+    # notification until the watchdog. Poll nonblocking after every CQS
+    # slice; never turn a timeout into completion or block twice per slice.
+    def edit(b):
+        b = once(b, """      if (cqs_ret < 0) {
+         int error_type = kbase_kmod_csf_wait_event(dev->kmod.dev, remaining);""",
+            """      {
+         int error_type = kbase_kmod_csf_wait_event(dev->kmod.dev,
+                                                     cqs_ret < 0 ? remaining : 0);""")
+        return once(b, """         prev_error_type = error_type;
+      }
+   }
+
+   bool completed =""",
+            """         prev_error_type = error_type;
+         if (kbase_kmod_csf_has_error(dev->kmod.dev)) {
+            for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+               kbase_log_subqueue_state(queue, i, "fatal during fence wait");
+            return vk_queue_set_lost(&queue->vk,
+                                     "kbase: fatal CSF event during fence wait");
+         }
+      }
+   }
+
+   bool completed =""")
+    return function(s, "kbase_subqueue_wait_seqno", edit)
+
+def v14_notification_va(s):
+    # The kernel's group error sideband may be zero or a non-address
+    # encoding. Classify only as a candidate, not an asserted fault VA.
+    return function(s, "kbase_log_csf_notification", lambda b: once(b,
+        """                (uint64_t)payload->sideband);
+      break;""",
+        """                (uint64_t)payload->sideband);
+      if (payload->sideband)
+         kbase_kmod_mt6985_log_va(dev, "fatal group sideband candidate",
+                                 (uint64_t)payload->sideband, 1);
+      break;"""))
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -1215,6 +1307,10 @@ def apply(root):
                   (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_kick_retry),
                   (root / "src/panfrost/lib/kmod/kbase_kmod.h", v14_va_header),
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_va_queue),
+                  (vk / "csf/panvk_queue.h", v14_job_header),
+                  (vk / "csf/panvk_vX_gpu_queue.c", v14_job_history),
+                  (vk / "csf/panvk_vX_gpu_queue.c", v14_wait_events),
+                  (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_notification_va),
                   (root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
                   (root / "src/panfrost/lib/kmod/pan_kmod_backend.h", cache_sync_cleanup),
                   (vk / "panvk_image.c", bc_bind_bounds),
