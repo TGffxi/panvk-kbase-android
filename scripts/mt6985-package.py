@@ -12,11 +12,11 @@ def write(name, data):
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 RC3 Trace", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-trace.1", "vendor": "Mesa",
-    "driverVersion": "Mesa 26.3.0-devel RC3 diagnostic",
+    "schemaVersion": 1, "name": "PanVK MT6985 V8", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-trace.8", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel MT6985 V8",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "Experimental RC3 WSI trace only. No hardware qualification or claimed fix.",
+    "description": "Experimental V8 CPU read/write swapchain request. Hardware validation pending.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False

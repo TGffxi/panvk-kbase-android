@@ -140,7 +140,7 @@ RELEASE_END = "\n#if ANDROID_API_LEVEL >= 26"
 RELEASE_INIT = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_SUBMIT = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_EXPORT = "   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                   &get_fd, pNativeFenceFd);"
-RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u\",\n                stage, (int)result, n);\n}\n\n"
+RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V8\",\n                stage, (int)result, n);\n}\n\n"
 RELEASE_INIT_FIX = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS) {\n      static unsigned init_errors;\n      mt6985_release_trace(\"init\", result, &init_errors);\n      return result;\n   }"
 RELEASE_SUBMIT_FIX = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS) {\n      static unsigned submit_errors;\n      mt6985_release_trace(device->copy_sync_payloads ? \"copy\" : \"submit\",\n                           result, &submit_errors);\n      return result;\n   }"
 RELEASE_EXPORT_FIX = "   int exported_fd = -1;\n   result = device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                     &get_fd, &exported_fd);\n   if (result == VK_SUCCESS) {\n      *pNativeFenceFd = exported_fd;\n      return VK_SUCCESS;\n   }\n\n   static unsigned export_errors;\n   mt6985_release_trace(\"export\", result, &export_errors);\n   /* GetSemaphoreFd may have exported an fd before failing to reset the\n    * private semaphore. Do not hand an fd from a failed operation to Android. */\n   if (exported_fd >= 0)\n      close(exported_fd);\n\n   /* Only recover the observed UNKNOWN error after a real, successful\n    * QueueSubmit2. Never claim completion after a failed submit or copy.\n    * AOSP allows -1 when the queue is idle and the waits are complete.\n    * https://source.android.com/docs/core/graphics/implement-vulkan */\n   if (result != VK_ERROR_UNKNOWN || device->copy_sync_payloads != NULL)\n      return result;\n\n   result = device->dispatch_table.QueueWaitIdle(_queue);\n   static unsigned idle_results;\n   mt6985_release_trace(\"wait-idle\", result, &idle_results);\n   if (result != VK_SUCCESS)\n      return result;\n\n   /* The queue no longer references this private semaphore; replace it\n    * rather than reusing a possibly still-signaled payload. */\n   device->dispatch_table.DestroySemaphore(vk_device_to_handle(device),\n                                           queue->anb_semaphore, NULL);\n   queue->anb_semaphore = VK_NULL_HANDLE;\n   *pNativeFenceFd = -1;\n   return VK_SUCCESS;"
@@ -241,29 +241,36 @@ def test_sync_release():
 
 
 
-# V6 device result: 2026-12-16 11:05:02 through 11:06:07,
-# all 16 sampled sync-submit and sync-idle results success, through count
-# 2048; 60 FPS, no GPU hang, white physical display and correct screenshot.
-# Mapper still reports 0x0800000000000072. Request CPU-readable swapchain
-# allocations from Android, a diagnostic hint rather than a forced modifier.
-# Retain V6 completion ordering so layout is the only new variable.
+# V7 hardware: AFBC 0x0800000000000072, 60 FPS, sync-idle success,
+# no CPU-readable request marker in 29003 lines. Identical package names
+# could cause stale loading; tag V8 in binary and package metadata.
+# Reference: https://github.com/mamcjr/Swap2-Native/blob/main/dm/gfx/vk_android/vka_dev.c
+# Reference: https://github.com/JimVulkan/mali-panvk/blob/main/src/vulkan/runtime/vk_android.c
+# Use CPU read AND write as in these projects. No arbitrary modifier override;
+# keep V6 ordered release. Do not infer linear layout until mapper confirms.
 GRALLOC0_ANCHOR = "   return setup_gralloc0_usage(format, imageUsage, grallocUsage);"
-GRALLOC0_FIX = "   VkResult result = setup_gralloc0_usage(format, imageUsage, grallocUsage);\n   if (result != VK_SUCCESS)\n      return result;\n   struct vk_device *dev = vk_device_from_handle(device);\n   if (dev->copy_sync_payloads == NULL) {\n      *grallocUsage |= GRALLOC_USAGE_SW_READ_OFTEN;\n      mesa_logi(\"[MT6985-WSI] gralloc0 CPU-readable request usage=0x%x\",\n                (unsigned)*grallocUsage);\n   }\n   return VK_SUCCESS;"
+GRALLOC0_FIX = "   VkResult result = setup_gralloc0_usage(format, imageUsage, grallocUsage);\n   if (result != VK_SUCCESS)\n      return result;\n   if (mt6985_gralloc_linear())\n      *grallocUsage |= GRALLOC_USAGE_SW_READ_RARELY |\n                       GRALLOC_USAGE_SW_WRITE_RARELY;\n   mesa_logi(\"[MT6985-V8] gralloc0 usage=0x%x linear_request=%d\",\n             (unsigned)*grallocUsage, mt6985_gralloc_linear());\n   return VK_SUCCESS;"
 GRALLOC1_ANCHOR = "   /* for front buffer rendering */\n   if (swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)"
-GRALLOC1_FIX = "   /* Ask the allocator for CPU-readable backing; never rewrite the\n    * modifier it actually returns. Leave shared front buffers alone. */\n   struct vk_device *dev = vk_device_from_handle(device);\n   if (dev->copy_sync_payloads == NULL &&\n       !(swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)) {\n      *grallocConsumerUsage |= GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN;\n      mesa_logi(\"[MT6985-WSI] gralloc1 CPU-readable request consumer=0x%llx producer=0x%llx\",\n                (unsigned long long)*grallocConsumerUsage,\n                (unsigned long long)*grallocProducerUsage);\n   }\n\n   /* for front buffer rendering */\n   if (swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)"
+GRALLOC1_FIX = "   /* Match JimVulkan's CPU read/write request, without rewriting metadata.\n    * Only the ordinary swapchain path is changed in this diagnostic. */\n   const bool linear = mt6985_gralloc_linear() &&\n      !(swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID);\n   if (linear) {\n      *grallocConsumerUsage |= GRALLOC1_CONSUMER_USAGE_CPU_READ;\n      *grallocProducerUsage |= GRALLOC1_PRODUCER_USAGE_CPU_WRITE;\n   }\n   mesa_logi(\"[MT6985-V8] gralloc1 consumer=0x%llx producer=0x%llx linear_request=%d\",\n             (unsigned long long)*grallocConsumerUsage,\n             (unsigned long long)*grallocProducerUsage, linear);\n\n   /* for front buffer rendering */\n   if (swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)"
+GRALLOC_HELPER_ANCHOR = "static VkResult\nsetup_gralloc0_usage("
+GRALLOC_HELPER_FIX = "/* Default on for this MT6985-only diagnostic package, independent of the\n * release-copy callback. An app may explicitly opt out before creation. */\nstatic bool\nmt6985_gralloc_linear(void)\n{\n   const char *env = getenv(\"MESA_GRALLOC_LINEAR\");\n   return !env || !env[0] || env[0] != '0';\n}\n\nstatic VkResult\nsetup_gralloc0_usage("
 
 def fix_gralloc_usage(src):
-    if "gralloc1 CPU-readable request" in src:
+    if "[MT6985-V8] gralloc0" in src:
         raise ValueError("Already patched gralloc usage")
+    src = replace_one(src, "#include <unistd.h>", "#include <stdlib.h>\\n#include <unistd.h>".replace("\\n", "\n")) if "#include <stdlib.h>" not in src else src
+    src = replace_one(src, GRALLOC_HELPER_ANCHOR, GRALLOC_HELPER_FIX)
     return replace_one(replace_one(src, GRALLOC0_ANCHOR, GRALLOC0_FIX),
                        GRALLOC1_ANCHOR, GRALLOC1_FIX)
 
 def test_gralloc_usage():
-    out = fix_gralloc_usage(GRALLOC0_ANCHOR + "\n" + GRALLOC1_ANCHOR)
-    assert out.count("GRALLOC_USAGE_SW_READ_OFTEN") == 1
-    assert out.count("GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN") == 1
-    assert out.count("CPU-readable request") == 2
-    assert out.count("dev->copy_sync_payloads == NULL") == 2
+    out = fix_gralloc_usage("#include <unistd.h>\n" + GRALLOC_HELPER_ANCHOR + "\n" + GRALLOC0_ANCHOR + "\n" + GRALLOC1_ANCHOR)
+    for flag in ("GRALLOC_USAGE_SW_READ_RARELY", "GRALLOC_USAGE_SW_WRITE_RARELY",
+                 "GRALLOC1_CONSUMER_USAGE_CPU_READ", "GRALLOC1_PRODUCER_USAGE_CPU_WRITE"):
+        assert out.count(flag) == 1
+    assert out.count("[MT6985-V8] gralloc") == 2
+    assert 'getenv("MESA_GRALLOC_LINEAR")' in out
+    assert "copy_sync_payloads" not in out
     assert "!(swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)" in out
     try:
         fix_gralloc_usage(out)
@@ -271,8 +278,7 @@ def test_gralloc_usage():
         pass
     else:
         raise AssertionError("Double gralloc application not rejected")
-    print("MT6985 CPU-readable swapchain fixture: PASS")
-
+    print("MT6985 V8 CPU read/write swapchain fixture: PASS")
 
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
@@ -315,7 +321,7 @@ if __name__ == "__main__":
         print("MT6985: native single-plane fd selection guarded by allocation size")
         runtime = a.mesa / "src/vulkan/runtime/vk_android.c"
         runtime.write_text(fix_gralloc_usage(fix_sync_release(fix_release(fix_anb_import(runtime.read_text())))))
-        print("MT6985 V7: request CPU-readable swapchain buffers; preserve actual modifier")
+        print("MT6985 V8: CPU read/write swapchain request; preserve actual modifier")
         print("MT6985 V6: ordered waits and verified idle before native release")
         print("MT6985: release stage trace and completion-checked export fallback")
         dev = a.mesa / "src/panfrost/vulkan/panvk_vX_device.c"
