@@ -205,7 +205,13 @@ def validate(root, full):
                "pending CS candidate", "cqs_ret < 0 ? remaining : 0",
                "fatal CSF event during fence wait"])
         check(root, "src/panfrost/lib/kmod/kbase_kmod.c",
-              ["fatal group sideband candidate"])
+              ["fatal group sideband candidate",
+               "int ret = ppoll(&pfd, 1, &ts, NULL);",
+               "if (ret < 0 && errno == EINTR)\n      return 0;",
+               "if (fence.basep.fd >= 0)\n         close(fence.basep.fd);"])
+        poll_error = kbase.index('kbase: kbase_kcpu_poll_fence (%d) failed:')
+        if "goto disable;" not in kbase[poll_error:poll_error+200]:
+            raise ValueError("pending KCPU poll failure does not disable private wait queue")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

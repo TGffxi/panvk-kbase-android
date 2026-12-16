@@ -1285,6 +1285,48 @@ def v14_notification_va(s):
       break;"""))
 
 
+
+def v14_kcpu_wait_cleanup(s):
+    # A timeout slice is not an unlimited retry budget. EINTR returns
+    # to the outer loop, which recalculates the absolute deadline.
+    s = function(s, "kbase_kcpu_poll_fence", lambda b: once(b,
+        """   int ret;
+   do {
+      ret = ppoll(&pfd, 1, &ts, NULL);
+   } while (ret < 0 && errno == EINTR);
+
+   if (ret <= 0)
+      return ret;""",
+        """   int ret = ppoll(&pfd, 1, &ts, NULL);
+   if (ret < 0 && errno == EINTR)
+      return 0;
+   if (ret <= 0)
+      return ret;"""))
+    def edit(b):
+        b = once(b, """         if (ret < 0) {
+            mesa_loge("kbase: kbase_kcpu_poll_fence (%d) failed: %s", __LINE__, strerror(errno));
+         }""",
+            """         if (ret < 0) {
+            mesa_loge("kbase: kbase_kcpu_poll_fence (%d) failed: %s", __LINE__, strerror(errno));
+            goto disable;
+         }""")
+        b = once(b, """      mesa_logd("kbase: KCPU CQS wait unavailable: %s",
+                fence.basep.fd < 0 && errno == 0 ? "no sync fence" :
+                                                  strerror(errno));
+      goto disable;""",
+            """      int saved = errno;
+      /* The fence output starts at -1. If a partial enqueue supplied
+       * an fd, close it before disabling this private wait queue. */
+      if (fence.basep.fd >= 0)
+         close(fence.basep.fd);
+      mesa_logd("kbase: KCPU CQS wait unavailable: %s",
+                fence.basep.fd < 0 && saved == 0 ? "no sync fence" :
+                                                  strerror(saved));
+      goto disable;""")
+        return b
+    return function(s, "kbase_kmod_csf_wait_cqs64", edit)
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -1313,6 +1355,7 @@ def apply(root):
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_job_history),
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_wait_events),
                   (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_notification_va),
+                  (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_kcpu_wait_cleanup),
                   (root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
                   (root / "src/panfrost/lib/kmod/pan_kmod_backend.h", cache_sync_cleanup),
                   (vk / "panvk_image.c", bc_bind_bounds),
