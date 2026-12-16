@@ -1,0 +1,67 @@
+name: MT6985 RC3 diagnostics
+on:
+  push:
+    branches: ['mt6985/rc3-diagnostics']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mt6985-rc3-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check pinned RC3 and instrumentation fixture
+        run: |
+          python3 -c "import json; assert json.load(open('sources.lock'))['mesaCommit']=='5a07217f034b3e50d8c7c7794f97a2df1742613b'"
+          python3 scripts/mt6985-wsi-trace.py --self-test patches/wsi/016-android-surface-swapchain.patch
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ninja-build bison flex python3-venv cmake libdrm-dev libexpat1-dev zlib1g-dev libzstd-dev libelf-dev libx11-xcb-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-present-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxshmfence-dev libxcb1-dev llvm-19-dev clang-19 libclang-19-dev libclang-cpp19-dev libllvmspirvlib-19-dev libclc-19-dev spirv-tools spirv-headers
+          python3 -m venv "$RUNNER_TEMP/mt6985-venv"
+          "$RUNNER_TEMP/mt6985-venv/bin/pip" install 'meson>=1.8,<2' mako pyyaml packaging
+          echo "$RUNNER_TEMP/mt6985-venv/bin" >> "$GITHUB_PATH"
+          echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
+      - name: Prepare NDK
+        run: |
+          sdkmanager 'ndk;28.2.13676358'
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Fetch pinned Mesa and apply upstream RC3
+        run: |
+          mkdir -p work/mesa
+          git -C work/mesa init
+          git -C work/mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          ./scripts/fetch-mesa.sh
+          ./scripts/apply-patches.sh --profile g615-v11-csf
+          python3 scripts/mt6985-wsi-trace.py --mesa work/mesa
+          git -C work/mesa diff --check
+      - name: Build Android arm64 driver
+        run: ./scripts/build-android.sh --profile g615-v11-csf --api 35
+      - name: Validate binary and package diagnostic artifact
+        run: |
+          so=dist/android-g615-v11-csf/libvulkan_panfrost.so
+          ./scripts/validate-binary.sh --abi android "$so"
+          readelf -h "$so" | grep -q AArch64
+          strings "$so" | grep 'MT6985-WSI' > /dev/null
+          mkdir -p dist/mt6985-diagnostic
+          cp "$so" dist/mt6985-diagnostic/
+          python3 scripts/mt6985-package.py dist/mt6985-diagnostic
+          (cd dist/mt6985-diagnostic && sha256sum libvulkan_panfrost.so meta.json > SHA256SUMS.txt && zip -q ../PanVK-MT6985-RC3-trace.adpkg.zip libvulkan_panfrost.so meta.json SHA256SUMS.txt SOURCE.json)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: PanVK-MT6985-RC3-trace
+          path: dist/PanVK-MT6985-RC3-trace.adpkg.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MT6985-build-logs
+          path: |
+            build/*.log
+            build/**/meson-logs/meson-log.txt
+          if-no-files-found: ignore

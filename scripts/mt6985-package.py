@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Create experimental loader metadata, not upstream release certification."""
+import hashlib
+import json
+import pathlib
+import subprocess
+import sys
+out = pathlib.Path(sys.argv[1])
+root = pathlib.Path(__file__).resolve().parents[1]
+def write(name, data):
+    (out / name).write_text(json.dumps(data, indent=2) + "\n")
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+write("meta.json", {
+    "schemaVersion": 1, "name": "PanVK MT6985 RC3 Trace", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-trace.1", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel RC3 diagnostic",
+    "minApi": 35, "libraryName": "libvulkan_panfrost.so",
+    "description": "Experimental RC3 WSI trace only. No hardware qualification or claimed fix.",
+    "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
+    "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
+    "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False
+})
+write("SOURCE.json", {
+    "mesaCommit": json.loads((root / "sources.lock").read_text())["mesaCommit"],
+    "upstreamRC3": "fd6ed91eff1c8d3a83307a2348b959bb93797011",
+    "forkCommit": subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
+    "traceSha256": sha(root / "scripts/mt6985-wsi-trace.py"),
+    "binarySha256": sha(out / "libvulkan_panfrost.so"),
+    "hardwareValidation": "not performed"
+})
