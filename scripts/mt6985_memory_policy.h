@@ -410,4 +410,14 @@ mt6985_cs_history_index(uint64_t seq)
 {
    return (uint32_t)(seq % MT6985_CS_HISTORY_COUNT);
 }
+/* Only the authoritative completion counter can retire normal submissions.
+ * The explicitly requested initialization drain fallback is separate. */
+static inline bool
+mt6985_cs_wait_completed(uint64_t seqno, uint64_t target,
+                         bool allow_init_drain, uint64_t extract,
+                         uint64_t insert, uint32_t active)
+{
+   return seqno >= target ||
+          (allow_init_drain && extract >= insert && !active);
+}
 #endif

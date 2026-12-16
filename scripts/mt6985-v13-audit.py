@@ -201,9 +201,19 @@ def validate(root, full):
         check(root, vk + "csf/panvk_vX_gpu_queue.c",
               ["mt6985_cs_pending_report(completed, emitted)",
                "mt6985_cs_history_index(subq->kbase.emitted_jobs)",
-               "mt6985_jobs[index].seqno != seq",
+               "__atomic_load_n(&subq->kbase.mt6985_jobs[index].seqno, __ATOMIC_SEQ_CST) != seq",
                "pending CS candidate", "cqs_ret < 0 ? remaining : 0",
-               "fatal CSF event during fence wait"])
+               "fatal CSF event during fence wait",
+               "mt6985_cs_wait_completed(cell->seqno, target_seqno",
+               "fatal CSF event before completion",
+               "fault-extract-bounded", "history changed"])
+        if "(PANVK_DEBUG(KBASE_DIAG) && *ls_copy >= target_seqno)" in queue:
+            raise ValueError("diagnostic LS breadcrumb used as submission completion")
+        wait_start = queue.index("mt6985_check_completion:")
+        if queue.rfind("if (cell->error)", 0, wait_start) < queue.rfind("while (true)", 0, wait_start):
+            raise ValueError("CS fault check must precede completion")
+        if queue.count("fault-extract-bounded") != 2:
+            raise ValueError("unsafe fault decode replacement incomplete")
         check(root, "src/panfrost/lib/kmod/kbase_kmod.c",
               ["fatal group sideband candidate",
                "int ret = ppoll(&pfd, 1, &ts, NULL);",

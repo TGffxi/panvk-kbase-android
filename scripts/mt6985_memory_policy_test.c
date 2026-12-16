@@ -281,6 +281,20 @@ int main(void)
    for (uint64_t n=0;n<4096;++n)
       assert(mt6985_cs_history_index(n)==mt6985_cs_history_index(n+64));
    assert(mt6985_cs_history_index(UINT64_MAX)==63);
+
+   assert(!mt6985_cs_wait_completed(76705,76715,false,1000,1000,0));
+   assert(mt6985_cs_wait_completed(76715,76715,false,0,1000,1));
+   assert(mt6985_cs_wait_completed(0,1,true,1000,1000,0));
+   assert(!mt6985_cs_wait_completed(0,1,true,1000,1000,1));
+   assert(!mt6985_cs_wait_completed(0,1,true,999,1000,0));
+   for (uint64_t seq=0;seq<32;++seq)
+      for (uint64_t target=0;target<32;++target)
+         for (uint32_t active=0;active<2;++active)
+            for (uint64_t extract=0;extract<4;++extract)
+               for (uint64_t insert=0;insert<4;++insert) {
+                  assert(mt6985_cs_wait_completed(seq,target,false,extract,insert,active)==(seq>=target));
+                  assert(mt6985_cs_wait_completed(seq,target,true,extract,insert,active)==(seq>=target || (extract>=insert && !active)));
+               }
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

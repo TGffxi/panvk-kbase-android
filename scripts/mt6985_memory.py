@@ -1209,11 +1209,15 @@ def v14_job_history(s):
         """   subq->kbase.emitted_jobs++;
    uint32_t history = mt6985_cs_history_index(subq->kbase.emitted_jobs);
    STATIC_ASSERT(ARRAY_SIZE(subq->kbase.mt6985_jobs) == MT6985_CS_HISTORY_COUNT);
-   subq->kbase.mt6985_jobs[history].seqno = subq->kbase.emitted_jobs;
-   subq->kbase.mt6985_jobs[history].insert = subq->kbase.insert - padded_size;
-   subq->kbase.mt6985_jobs[history].stream_addr = stream_addr;
-   subq->kbase.mt6985_jobs[history].stream_size = stream_size;
-   subq->kbase.mt6985_jobs[history].ring_size = padded_size;"""))
+   /* Invalidate the slot before reusing it. All scalar accesses use
+    * sequentially consistent atomics so a concurrent fault reporter
+    * cannot combine metadata from two generations of the same slot. */
+   __atomic_store_n(&subq->kbase.mt6985_jobs[history].seqno, 0, __ATOMIC_SEQ_CST);
+   __atomic_store_n(&subq->kbase.mt6985_jobs[history].insert, subq->kbase.insert - padded_size, __ATOMIC_SEQ_CST);
+   __atomic_store_n(&subq->kbase.mt6985_jobs[history].stream_addr, stream_addr, __ATOMIC_SEQ_CST);
+   __atomic_store_n(&subq->kbase.mt6985_jobs[history].stream_size, stream_size, __ATOMIC_SEQ_CST);
+   __atomic_store_n(&subq->kbase.mt6985_jobs[history].ring_size, padded_size, __ATOMIC_SEQ_CST);
+   __atomic_store_n(&subq->kbase.mt6985_jobs[history].seqno, subq->kbase.emitted_jobs, __ATOMIC_SEQ_CST);"""))
     return function(s, "kbase_log_subqueue_state", lambda b: once(b,
         "   /* Capture surrounding cache lines, not merely the last emitted CALL.",
         """   uint64_t completed = cell->seqno;
@@ -1222,15 +1226,20 @@ def v14_job_history(s):
    for (uint32_t i = 0; i < pending; ++i) {
       uint64_t seq = completed + 1 + i;
       uint32_t index = mt6985_cs_history_index(seq);
-      if (subq->kbase.mt6985_jobs[index].seqno != seq) {
+      if (__atomic_load_n(&subq->kbase.mt6985_jobs[index].seqno, __ATOMIC_SEQ_CST) != seq) {
          mesa_loge("MT6985 V14 pending CS: subqueue=%u seq=%" PRIu64 " history unavailable",
                    subqueue, seq);
          continue;
       }
-      uint64_t start = subq->kbase.mt6985_jobs[index].insert;
-      uint32_t bytes = subq->kbase.mt6985_jobs[index].ring_size;
-      uint64_t va = subq->kbase.mt6985_jobs[index].stream_addr;
-      uint32_t size = subq->kbase.mt6985_jobs[index].stream_size;
+      uint64_t start = __atomic_load_n(&subq->kbase.mt6985_jobs[index].insert, __ATOMIC_SEQ_CST);
+      uint32_t bytes = __atomic_load_n(&subq->kbase.mt6985_jobs[index].ring_size, __ATOMIC_SEQ_CST);
+      uint64_t va = __atomic_load_n(&subq->kbase.mt6985_jobs[index].stream_addr, __ATOMIC_SEQ_CST);
+      uint32_t size = __atomic_load_n(&subq->kbase.mt6985_jobs[index].stream_size, __ATOMIC_SEQ_CST);
+      if (__atomic_load_n(&subq->kbase.mt6985_jobs[index].seqno, __ATOMIC_SEQ_CST) != seq) {
+         mesa_loge("MT6985 V14 pending CS: subqueue=%u seq=%" PRIu64 " history changed",
+                   subqueue, seq);
+         continue;
+      }
       bool fetched = extract >= start && extract - start >= bytes;
       mesa_loge("MT6985 V14 pending CS: subqueue=%u seq=%" PRIu64
                 " ring_start=%" PRIu64 " ring_bytes=%u stream=0x%" PRIx64
@@ -1327,6 +1336,67 @@ def v14_kcpu_wait_cleanup(s):
     return function(s, "kbase_kmod_csf_wait_cqs64", edit)
 
 
+
+def v14_completion_order(s):
+    # The optional LS breadcrumb precedes the authoritative SYNC_ADD64.
+    # It must never retire a submission. Check actual reported fault
+    # before accepting completion; an all-zero diagnostic register pair
+    # still follows the existing nonfatal treatment.
+    s = once(s, """      if (cell->seqno >= target_seqno ||
+          (PANVK_DEBUG(KBASE_DIAG) && *ls_copy >= target_seqno) ||
+          (allow_ring_drain && extract >= target_insert && !active))
+         break;
+
+      if (cell->error) {""",
+        """      if (cell->error) {""")
+    s = once(s, """         if (exc == 0 && cs_fault_lo == 0 && cs_fault_hi == 0)
+            goto kbase_wait_continue;""",
+        """         if (exc == 0 && cs_fault_lo == 0 && cs_fault_hi == 0)
+            goto mt6985_check_completion;""")
+    s = once(s, """   kbase_wait_continue:
+
+      int64_t now = os_time_get_nano();""",
+        """   mt6985_check_completion:
+      if (mt6985_cs_wait_completed(cell->seqno, target_seqno,
+                                    allow_ring_drain, extract,
+                                    target_insert, active)) {
+         /* A nonblocking notification check closes the fast-path gap
+          * without changing the existing explicit init fallback. */
+         kbase_kmod_csf_wait_event(dev->kmod.dev, 0);
+         if (kbase_kmod_csf_has_error(dev->kmod.dev))
+            return vk_queue_set_lost(&queue->vk,
+                                     "kbase: fatal CSF event before completion");
+         break;
+      }
+
+      int64_t now = os_time_get_nano();""")
+    s = once(s, """   bool completed =
+      cell->seqno >= target_seqno ||
+      (PANVK_DEBUG(KBASE_DIAG) && *ls_copy >= target_seqno);""",
+        """   bool completed = cell->seqno >= target_seqno;""")
+    # Two fault-only diagnostic dumps use a monotonic insert/extract as
+    # an offset into one physical ring. After wrap they can decode outside
+    # the mapping and obscure the original GPU fault with a CPU failure.
+    # Preserve bounded raw ring context; never recursively decode faulted
+    # command memory with unvalidated addresses.
+    for pattern in (
+        r"(?m)^         if \(dev->debug.decode_ctx && insert > extract\) \{\n[\s\S]*?^         \}",
+        r"(?m)^         if \(dev->debug.decode_ctx && insert > extract && error_type\) \{\n[\s\S]*?^         \}"):
+        matches = list(re.finditer(pattern, s))
+        if len(matches) != 1 or "pandecode_cs_binary" not in matches[0].group():
+            raise ValueError("V14 unsafe fault decoder anchor changed")
+        old = matches[0].group()
+        cond = old.splitlines()[0]
+        replacement = cond + """
+            mesa_loge("MT6985 V14 fault ring: insert=%" PRIu64
+                      " extract=%" PRIu64 " last=%u previous=%u",
+                      insert, extract, last_job_offset, last_last_job_offset);
+            kbase_log_ring_line(subq, subqueue, "fault-extract-bounded", extract);
+         }"""
+        s = once(s, old, replacement)
+    return s
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -1354,6 +1424,7 @@ def apply(root):
                   (vk / "csf/panvk_queue.h", v14_job_header),
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_job_history),
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_wait_events),
+                  (vk / "csf/panvk_vX_gpu_queue.c", v14_completion_order),
                   (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_notification_va),
                   (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_kcpu_wait_cleanup),
                   (root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
