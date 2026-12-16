@@ -174,6 +174,36 @@ def test_release():
     print("MT6985 release fixture: PASS")
 
 
+
+# V4 device log 2026-12-16 10:22:01: 93 release failures, stage=copy,
+# VK_ERROR_UNKNOWN; no native memory import or swapchain creation failures.
+# Pinned panvk_vX_device.c sets the DRM callback unconditionally, although
+# RC3 Kbase exposes kbase_cpu_sync, not vk_drm_syncobj. The Mesa runtime
+# already selects QueueSubmit2 when copy_sync_payloads is NULL.
+# Keep the DRM callback unchanged on DRM devices; do not retry failed waits.
+KBASE_COPY_ANCHOR = "   device->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;"
+KBASE_COPY_FIX = "   device->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;\n#ifdef HAVE_PAN_KMOD_KBASE\n   /* Kbase CPU syncs are not DRM syncobjs. Use the runtime's ordered\n    * QueueSubmit2 path rather than casting them to DRM sync objects. */\n   if (physical_device->kbase_node_path[0])\n      device->vk.copy_sync_payloads = NULL;\n#endif"
+
+def fix_kbase_copy(src):
+    if "Kbase CPU syncs are not DRM syncobjs" in src:
+        raise ValueError("Already patched Kbase copy dispatch")
+    return replace_one(src, KBASE_COPY_ANCHOR, KBASE_COPY_FIX)
+
+def test_kbase_copy():
+    out = fix_kbase_copy(KBASE_COPY_ANCHOR)
+    assert out.count("vk_drm_syncobj_copy_payloads;") == 1
+    assert out.count("device->vk.copy_sync_payloads = NULL;") == 1
+    assert "#ifdef HAVE_PAN_KMOD_KBASE" in out
+    assert "if (physical_device->kbase_node_path[0])" in out
+    try:
+        fix_kbase_copy(out)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Double Kbase copy application not rejected")
+    print("MT6985 Kbase copy dispatch fixture: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -193,6 +223,7 @@ def test_patch(path):
     assert fix_anb_import(ANB_ANCHOR).count("ANB import selected") == 1
     assert fix_native_fd(FD_ANCHOR).count("native-fd original_size") == 1
     test_release()
+    test_kbase_copy()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -213,6 +244,9 @@ if __name__ == "__main__":
         runtime = a.mesa / "src/vulkan/runtime/vk_android.c"
         runtime.write_text(fix_release(fix_anb_import(runtime.read_text())))
         print("MT6985: release stage trace and completion-checked export fallback")
+        dev = a.mesa / "src/panfrost/vulkan/panvk_vX_device.c"
+        dev.write_text(fix_kbase_copy(dev.read_text()))
+        print("MT6985: Kbase uses ordered queue submit instead of DRM copy callback")
         print("MT6985: ANB import reuses validated mapper fd")
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")
