@@ -131,6 +131,15 @@ def validate(root, full):
         binding = image.index("mt6985_bound_range(mem->addr.dev")
         if image.index("panvk_image_plane_bind_mem(dev, &image->planes[plane]", binding) <= binding:
             raise ValueError("BC range check must precede binding")
+        common = check(root, "src/panfrost/lib/kmod/pan_kmod.c",
+              ["mt6985_cache_range(bo->size", "range > bo->size - bo_offset",
+               "Limit\n    * coalescing to the last entry", "struct pan_kmod_deferred_bo_sync, count - 1"],
+              ["uint64_t end = ALIGN_POT(bo_offset + range"])
+        backend = check(root, "src/panfrost/lib/kmod/pan_kmod_backend.h",
+              ["The flag is written/cleared under this mutex."])
+        cleanup = backend[backend.index("pan_kmod_bo_cleanup("):]
+        if cleanup.index("simple_mtx_lock") > cleanup.index("if (bo->has_pending_deferred_syncs)"):
+            raise ValueError("deferred sync cleanup lock ordering")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

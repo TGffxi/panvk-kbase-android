@@ -138,6 +138,21 @@ int main(void)
          for (uint64_t len=0;len<=65;++len)
             assert(mt6985_bound_range(4096,cap,off,len)==
                    (len>0 && off+len<=cap));
+   uint64_t cache_start=0, cache_end=0;
+   assert(mt6985_cache_range(4096,63,2,64,&cache_start,&cache_end));
+   assert(cache_start==0 && cache_end==128);
+   assert(mt6985_cache_range(4097,4096,1,64,&cache_start,&cache_end));
+   assert(cache_start==4096 && cache_end==4097);
+   assert(mt6985_cache_range(UINT64_MAX,UINT64_MAX-8,8,64,&cache_start,&cache_end));
+   assert(cache_end==UINT64_MAX && cache_start<=UINT64_MAX-8);
+   assert(!mt6985_cache_range(4096,4095,2,64,&cache_start,&cache_end));
+   assert(!mt6985_cache_range(4096,0,1,0,&cache_start,&cache_end));
+   assert(!mt6985_cache_range(4096,0,1,48,&cache_start,&cache_end));
+   for (uint64_t c=1;c<=128;++c)
+      for (uint64_t o=0;o<c;++o) {
+         assert(mt6985_cache_range(c,o,c-o,64,&cache_start,&cache_end));
+         assert(cache_start<=o && cache_end==c && !(cache_start&63));
+      }
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

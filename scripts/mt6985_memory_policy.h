@@ -248,4 +248,22 @@ mt6985_plane_end(uint64_t first, uint64_t bytes, uint64_t *end)
    return true;
 }
 
+
+/* The kernel sync extent must stay in the BO even after rounding.
+ * Validate the input first; never round an overflowing end address. */
+static inline bool
+mt6985_cache_range(uint64_t capacity, uint64_t offset, uint64_t length,
+                   uint64_t granularity, uint64_t *start, uint64_t *end)
+{
+   if (!length || !granularity || (granularity & (granularity - 1)) ||
+       offset >= capacity || length > capacity - offset)
+      return false;
+   *start = offset & ~(granularity - 1);
+   uint64_t last = offset + length;
+   uint64_t pad = (granularity - (last & (granularity - 1))) &
+                  (granularity - 1);
+   *end = last + (pad > capacity - last ? capacity - last : pad);
+   return true;
+}
+
 #endif

@@ -656,6 +656,82 @@ def bc_bind_bounds(s):
     return s
 
 
+
+def cache_sync_common(s):
+    s = once(s, '#include "pan_kmod_backend.h"',
+             '#include "pan_kmod_backend.h"\n#include "mt6985_memory_policy.h"')
+    s = once(s, """   /* This can be racy, but that's fine, because we expect a future call to
+    * pan_kmod_flush_bo_map_syncs() if new ops are being added while we check
+    * this value.
+    */
+   if (!util_dynarray_num_elements(&dev->pending_bo_syncs.array,
+                                   struct pan_kmod_deferred_bo_sync))
+      return;
+
+   simple_mtx_lock(&dev->pending_bo_syncs.lock);
+   pan_kmod_flush_bo_map_syncs_locked(dev);
+   simple_mtx_unlock(&dev->pending_bo_syncs.lock);""", """   /* Read the dynamic array only under its owning mutex. */
+   simple_mtx_lock(&dev->pending_bo_syncs.lock);
+   if (util_dynarray_num_elements(&dev->pending_bo_syncs.array,
+                                  struct pan_kmod_deferred_bo_sync))
+      pan_kmod_flush_bo_map_syncs_locked(dev);
+   simple_mtx_unlock(&dev->pending_bo_syncs.lock);""")
+    s = once(s, """   /* If we have userspace cache flushing ops, use them instead of trapping
+    * through to the kernel.
+    */""", """   if (!range)
+      return;
+   if (bo_offset >= bo->size || range > bo->size - bo_offset) {
+      mesa_loge("MT6985 V13: invalid BO cache sync range");
+      return;
+   }
+
+   /* If we have userspace cache flushing ops, use them instead of trapping
+    * through to the kernel.
+    */""")
+    s = once(s, """   uint64_t start = bo_offset & ~(granularity - 1);
+   uint64_t end = ALIGN_POT(bo_offset + range, granularity);""", """   uint64_t start, end;
+   if (!mt6985_cache_range(bo->size, bo_offset, range, granularity,
+                            &start, &end)) {
+      mesa_loge("MT6985 V13: invalid aligned cache sync range");
+      simple_mtx_unlock(&dev->pending_bo_syncs.lock);
+      return;
+   }""")
+    s = once(s, """   util_dynarray_foreach(&dev->pending_bo_syncs.array,
+                         struct pan_kmod_deferred_bo_sync, sync) {
+      uint64_t sync_end = sync->start + sync->size;
+
+      if (sync->bo == bo && sync->type == type &&""", """   /* Do not merge a later operation into an earlier one across an
+    * intervening opposite operation (flush versus invalidate). Limit
+    * coalescing to the last entry: preserves global ordering and O(1)
+    * enqueue, rather than scanning thousands of pending entries. */
+   unsigned count = util_dynarray_num_elements(&dev->pending_bo_syncs.array,
+                                               struct pan_kmod_deferred_bo_sync);
+   if (count) {
+      struct pan_kmod_deferred_bo_sync *sync =
+         util_dynarray_element(&dev->pending_bo_syncs.array,
+                               struct pan_kmod_deferred_bo_sync, count - 1);
+      uint64_t sync_end = sync->start + sync->size;
+
+      if (sync->bo == bo && sync->type == type &&""")
+    return s
+
+def cache_sync_cleanup(s):
+    return once(s, """   if (bo->has_pending_deferred_syncs) {
+      struct pan_kmod_dev *dev = bo->dev;
+
+      simple_mtx_lock(&dev->pending_bo_syncs.lock);
+      pan_kmod_flush_bo_map_syncs_locked(dev);
+      simple_mtx_unlock(&dev->pending_bo_syncs.lock);
+   }""", """   struct pan_kmod_dev *dev = bo->dev;
+
+   /* The flag is written/cleared under this mutex. Keep the BO alive
+    * through the deferred sync and only then allow backend unmapping. */
+   simple_mtx_lock(&dev->pending_bo_syncs.lock);
+   if (bo->has_pending_deferred_syncs)
+      pan_kmod_flush_bo_map_syncs_locked(dev);
+   simple_mtx_unlock(&dev->pending_bo_syncs.lock);""")
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -671,7 +747,9 @@ def apply(root):
         changes[vk / f"csf/panvk_vX_cmd_{f}.c"] = lambda s: once(s, TSD_COPY_OLD, TSD_COPY_NEW)
     # Calculate every change before writing any file; fail on source drift.
     updates = {p: fn(p.read_text()) for p, fn in changes.items()}
-    for p, fn in ((vk / "panvk_image.c", bc_bind_bounds),
+    for p, fn in ((root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
+                  (root / "src/panfrost/lib/kmod/pan_kmod_backend.h", cache_sync_cleanup),
+                  (vk / "panvk_image.c", bc_bind_bounds),
                   (vk / "panvk_vX_cmd_meta.c", bc_bounds),
                   (root / "src/panfrost/libpan/draw_helper.cl", geometry_kernel),
                   (vk / "csf/panvk_vX_cmd_draw.c", geometry_draw),
@@ -683,6 +761,8 @@ def apply(root):
     for p, content in updates.items():
         p.write_text(content)
     (vk / "mt6985_memory_policy.h").write_bytes(
+        Path(__file__).with_name("mt6985_memory_policy.h").read_bytes())
+    (root / "src/panfrost/lib/kmod/mt6985_memory_policy.h").write_bytes(
         Path(__file__).with_name("mt6985_memory_policy.h").read_bytes())
     geometry = Path(__file__).with_name("mt6985_geometry_policy.h").read_bytes()
     (vk / "mt6985_geometry_policy.h").write_bytes(geometry)
