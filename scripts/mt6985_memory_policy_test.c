@@ -1,5 +1,6 @@
 /* The exact header copied into Mesa, not a Python reimplementation. */
 #include "mt6985_memory_policy.h"
+#include "mt6985_geometry_policy.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void)
@@ -69,6 +70,23 @@ int main(void)
    assert(desc==600);
    assert(mt6985_desc_add(&desc, 1, UINT32_MAX/32-600,32));
    assert(!mt6985_desc_add(&desc, 1, 1, 32));
+   assert(mt6985_draw_advance(UINT32_MAX-2, 8, UINT32_MAX)==UINT32_MAX);
+   assert(mt6985_draw_advance(UINT32_MAX, 8, UINT32_MAX)==UINT32_MAX);
+   assert(mt6985_draw_advance(100, 8, 103)==103);
+   assert(mt6985_draw_advance(100, 8, 200)==108);
+   assert(mt6985_fan_index(UINT64_C(4294967296), 7, 0)==7);
+   assert(mt6985_fan_index(UINT32_MAX, 7, 3)==UINT64_C(4294967297));
+   for (uint32_t end=1; end<257; ++end)
+      for (uint32_t step=1; step<65; ++step) {
+         uint32_t pos=0, loops=0;
+         while (pos<end) {
+            uint32_t next=mt6985_draw_advance(pos,step,end);
+            assert(next>pos && next<=end);
+            pos=next;
+            ++loops;
+         }
+         assert(loops==(end+step-1)/step);
+      }
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

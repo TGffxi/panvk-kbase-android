@@ -95,6 +95,21 @@ def validate(root, full):
         check(root, vk + "csf/panvk_vX_cmd_precomp.c",
               ["if (!shader)", "if (!push_uniforms.gpu || !push_uniforms.cpu)", "if (!tsd)"],
               ["assert(tsd);", "assert(push_uniforms.gpu);"])
+        draw = check(root, vk + "csf/panvk_vX_cmd_draw.c",
+              ["mt6985_draw_advance(i, step, draw->instance.count)",
+               "mt6985_draw_advance(i, step, draw->vertex.count)",
+               "mt6985_draw_advance(s, win - 1, draw->vertex.count)",
+               "(uint64_t)(isz ? draw->index.offset : 0) + s",
+               "if (!arena || !gpu_prerast_max_verts(cmdbuf))"],
+              ["i + overlap < draw->vertex.count", "s + 1 < draw->vertex.count"])
+        geom = check(root, "src/panfrost/libpan/draw_helper.cl",
+              ["next = mt6985_draw_advance(i, step, verts);",
+               "done = overlap >= verts - next;",
+               "uint64_t v = mt6985_fan_index(first, hub, j);",
+               "uint32_t hub, uint64_t first, uint32_t count)"])
+        if (root / (vk + "mt6985_geometry_policy.h")).read_bytes() != (
+                root / "src/panfrost/libpan/mt6985_geometry_policy.h").read_bytes():
+            raise ValueError("CPU and OpenCL geometry policy differ")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

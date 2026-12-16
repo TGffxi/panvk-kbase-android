@@ -400,6 +400,91 @@ def descriptor_bounds(s):
     return s
 
 
+
+# Seventh batch: bounded draw progress and checked fan index calculation.
+# Keep GPU chunk hand-off, primitive topology and upstream ABI layout.
+def geometry_kernel(s):
+    s = once(s, '#include "compiler/libcl/libcl.h"',
+             '#include "compiler/libcl/libcl.h"\n#include "mt6985_geometry_policy.h"')
+    s = once(s, """         next = i + step;
+         prims = u_decomposed_prims_for_vertices(prim, n_verts);
+         done = next + overlap >= verts;""", """         next = mt6985_draw_advance(i, step, verts);
+         prims = u_decomposed_prims_for_vertices(prim, n_verts);
+         done = overlap >= verts - next;""")
+    # Fan kernel is a generated libpan entry point: both source and
+    # caller are updated, and the normal Mesa build regenerates the ABI.
+    s = once(s, "uint32_t hub, uint32_t first, uint32_t count)",
+             "uint32_t hub, uint64_t first, uint32_t count)")
+    s = once(s, "   uint32_t v = j ? first + j - 1 : hub;",
+             "   uint64_t v = mt6985_fan_index(first, hub, j);")
+    s = once(s, """      uintptr_t addr = (uintptr_t)(index_buffer + (uint64_t)v * index_size);
+
+      if (v >= index_count_el)
+         v = 0;
+      else if (index_size == 4)
+         v = *(global uint32_t *)addr;
+      else if (index_size == 2)
+         v = *(global uint16_t *)addr;
+      else
+         v = *(global uint8_t *)addr;""", """      if (v >= index_count_el || (index_size != 1 && index_size != 2 &&
+                                   index_size != 4)) {
+         v = 0;
+      } else {
+         uintptr_t addr = (uintptr_t)(index_buffer + v * index_size);
+         if (index_size == 4)
+            v = *(global uint32_t *)addr;
+         else if (index_size == 2)
+            v = *(global uint16_t *)addr;
+         else
+            v = *(global uint8_t *)addr;
+      }""")
+    return s
+
+def geometry_draw(s):
+    s = once(s, '#include "panvk_cmd_draw.h"',
+             '#include "panvk_cmd_draw.h"\n#include "mt6985_geometry_policy.h"')
+    # The final CPU chunk must not wrap on adding a full step.
+    s = once(s, "for (uint32_t i = 0; i < draw->instance.count; i += step)",
+             "for (uint32_t i = 0; i < draw->instance.count;\n           i = mt6985_draw_advance(i, step, draw->instance.count))")
+    s = once(s, "for (uint32_t i = 0; i + overlap < draw->vertex.count; i += step)",
+             """for (uint32_t i = 0;
+           i < draw->vertex.count && overlap < draw->vertex.count - i;
+           i = mt6985_draw_advance(i, step, draw->vertex.count))""")
+    s = once(s, "for (uint32_t s = 1; s + 1 < draw->vertex.count; s += win - 1)",
+             """for (uint32_t s = 1;
+           s < draw->vertex.count && draw->vertex.count - s > 1;
+           s = mt6985_draw_advance(s, win - 1, draw->vertex.count))""")
+    s = once(s, "(isz ? draw->index.offset : 0) + s,",
+             "(uint64_t)(isz ? draw->index.offset : 0) + s,")
+    s = once(s, """   const uint32_t win = max_verts - 1;
+   struct panvk_draw_info chunk = *draw;""", """   if (max_verts < 3) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return true;
+   }
+   const uint32_t win = max_verts - 1;
+   struct panvk_draw_info chunk = *draw;""")
+    # Never emit arena-relative addresses if allocation was not available.
+    s = once(s, """   uint64_t arena = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+   uint64_t records = arena + PANVK_GPU_PRERAST_RECORD_OFFSET;""", """   uint64_t arena = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+   if (!arena) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return true;
+   }
+   uint64_t records = arena + PANVK_GPU_PRERAST_RECORD_OFFSET;""")
+    s = once(s, """   const uint64_t arena = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+
+   struct pan_ptr cd =""", """   const uint64_t arena = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+   if (!arena || !gpu_prerast_max_verts(cmdbuf)) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }
+
+   struct pan_ptr cd =""")
+    s = once(s, "   if (!cd.gpu || (!indirect && !direct.gpu)) {",
+             "   if (!cd.gpu || !cd.cpu || (!indirect && (!direct.gpu || !direct.cpu))) {")
+    return s
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -415,7 +500,9 @@ def apply(root):
         changes[vk / f"csf/panvk_vX_cmd_{f}.c"] = lambda s: once(s, TSD_COPY_OLD, TSD_COPY_NEW)
     # Calculate every change before writing any file; fail on source drift.
     updates = {p: fn(p.read_text()) for p, fn in changes.items()}
-    for p, fn in ((vk / "panvk_mempool.c", mempool_bounds),
+    for p, fn in ((root / "src/panfrost/libpan/draw_helper.cl", geometry_kernel),
+                  (vk / "csf/panvk_vX_cmd_draw.c", geometry_draw),
+                  (vk / "panvk_mempool.c", mempool_bounds),
                   (vk / "csf/panvk_vX_cmd_dispatch.c", compute_bounds),
                   (vk / "csf/panvk_vX_cmd_precomp.c", precomp_bounds),
                   (vk / "panvk_vX_descriptor_set.c", descriptor_bounds)):
@@ -424,7 +511,10 @@ def apply(root):
         p.write_text(content)
     (vk / "mt6985_memory_policy.h").write_bytes(
         Path(__file__).with_name("mt6985_memory_policy.h").read_bytes())
-    print("MT6985 V13: TLS generations, checked size/stride, pool hysteresis, BO accounting")
+    geometry = Path(__file__).with_name("mt6985_geometry_policy.h").read_bytes()
+    (vk / "mt6985_geometry_policy.h").write_bytes(geometry)
+    (root / "src/panfrost/libpan/mt6985_geometry_policy.h").write_bytes(geometry)
+    print("MT6985 V13: TLS generations, checked size/stride, pool hysteresis, BO accounting and geometry bounds")
 
 def selftest():
     assert "cs_load32_to" in once(TSD_COPY_OLD, TSD_COPY_OLD, TSD_COPY_NEW)
