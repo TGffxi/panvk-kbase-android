@@ -12,11 +12,11 @@ def write(name, data):
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 V11", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-trace.11", "vendor": "Mesa",
-    "driverVersion": "Mesa 26.3.0-devel MT6985 V11",
+    "schemaVersion": 1, "name": "PanVK MT6985 V12", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-trace.12", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel MT6985 V12",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "Experimental V11 full-width CS helper address; preserves V10 display fix. Hardware validation pending.",
+    "description": "Experimental V12: V10 display path, scoped LCRA compiler rollback. Hardware validation pending.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False

@@ -73,7 +73,7 @@ FD_FIX = r'''      if (planes == 1 && i == 0) {
             for (int j = 0; j < raw->numFds; j++) {
                off_t size = lseek(raw->data[j], 0, SEEK_END);
                if (trace)
-                  mesa_logi("[MT6985-V10] fd candidate index=%d size=%lld allocation=%llu rounded=%llu page=%ld count=%u",
+                  mesa_logi("[MT6985-V12] fd candidate index=%d size=%lld allocation=%llu rounded=%llu page=%ld count=%u",
                             j, (long long)size, (unsigned long long)allocation,
                             (unsigned long long)rounded, page, n);
                if (size > 0 && ((uint64_t)size == allocation ||
@@ -83,7 +83,7 @@ FD_FIX = r'''      if (planes == 1 && i == 0) {
                }
             }
             if (trace)
-               mesa_logi("[MT6985-WSI] native-fd original_size=%lld allocation=%llu matches=%u selected=%d build=V10",
+               mesa_logi("[MT6985-WSI] native-fd original_size=%lld allocation=%llu matches=%u selected=%d build=V12",
                          (long long)original_size, (unsigned long long)allocation,
                          matches, matches == 1 ? candidate : fd_index);
             if (matches == 1)
@@ -158,7 +158,7 @@ RELEASE_END = "\n#if ANDROID_API_LEVEL >= 26"
 RELEASE_INIT = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_SUBMIT = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_EXPORT = "   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                   &get_fd, pNativeFenceFd);"
-RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V11\",\n                stage, (int)result, n);\n}\n\n"
+RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V12\",\n                stage, (int)result, n);\n}\n\n"
 RELEASE_INIT_FIX = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS) {\n      static unsigned init_errors;\n      mt6985_release_trace(\"init\", result, &init_errors);\n      return result;\n   }"
 RELEASE_SUBMIT_FIX = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS) {\n      static unsigned submit_errors;\n      mt6985_release_trace(device->copy_sync_payloads ? \"copy\" : \"submit\",\n                           result, &submit_errors);\n      return result;\n   }"
 RELEASE_EXPORT_FIX = "   int exported_fd = -1;\n   result = device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                     &get_fd, &exported_fd);\n   if (result == VK_SUCCESS) {\n      *pNativeFenceFd = exported_fd;\n      return VK_SUCCESS;\n   }\n\n   static unsigned export_errors;\n   mt6985_release_trace(\"export\", result, &export_errors);\n   /* GetSemaphoreFd may have exported an fd before failing to reset the\n    * private semaphore. Do not hand an fd from a failed operation to Android. */\n   if (exported_fd >= 0)\n      close(exported_fd);\n\n   /* Only recover the observed UNKNOWN error after a real, successful\n    * QueueSubmit2. Never claim completion after a failed submit or copy.\n    * AOSP allows -1 when the queue is idle and the waits are complete.\n    * https://source.android.com/docs/core/graphics/implement-vulkan */\n   if (result != VK_ERROR_UNKNOWN || device->copy_sync_payloads != NULL)\n      return result;\n\n   result = device->dispatch_table.QueueWaitIdle(_queue);\n   static unsigned idle_results;\n   mt6985_release_trace(\"wait-idle\", result, &idle_results);\n   if (result != VK_SUCCESS)\n      return result;\n\n   /* The queue no longer references this private semaphore; replace it\n    * rather than reusing a possibly still-signaled payload. */\n   device->dispatch_table.DestroySemaphore(vk_device_to_handle(device),\n                                           queue->anb_semaphore, NULL);\n   queue->anb_semaphore = VK_NULL_HANDLE;\n   *pNativeFenceFd = -1;\n   return VK_SUCCESS;"
@@ -340,47 +340,84 @@ def test_ahb_usage():
 
 
 
-# V10 hardware 2026-12-16: visible linear display; serialized release
-# success through 8192; later three CSF groups report 0x250002c1,
-# sideband 0; host exits after VK_ERROR_DEVICE_LOST at frame 10565.
-# Related, not identical fault: https://github.com/wonderkast02/panvk-g720-kbase-csf/issues/9
-# Pinned Mesa has a concrete 32-bit truncation in the CS helper address.
-# Correct that defect if still present after the upstream RC3 patches.
-# Do not claim it explains this particular fault until the device passes.
-DRAW_ADDR_ANCHOR = "         uint32_t fn_addr =\n            dev->draw_ctx->fns_bo->addr.dev + fn_idx * fn_stride;\n         cs_move64_to(b, addr_reg, fn_addr);"
-DRAW_ADDR_WIDE = "         uint64_t fn_addr =\n            dev->draw_ctx->fns_bo->addr.dev + fn_idx * fn_stride;\n         cs_move64_to(b, addr_reg, fn_addr);"
-DRAW_ADDR_FIX = "         /* Kbase SAME_VA can be above 4 GiB; CS_CALL consumes 64 bits. */\n         uint64_t fn_addr =\n            dev->draw_ctx->fns_bo->addr.dev + (uint64_t)fn_idx * fn_stride;\n         static unsigned mt6985_fn_calls;\n         unsigned n = __atomic_add_fetch(&mt6985_fn_calls, 1, __ATOMIC_RELAXED);\n         if (n <= 8 || (n & (n - 1)) == 0)\n            mesa_logi(\"[MT6985-V11] provoking-vertex helper high32=0x%x index=%u stride=%u count=%u\",\n                      (unsigned)(fn_addr >> 32), fn_idx, fn_stride, n);\n         cs_move64_to(b, addr_reg, fn_addr);"
+# V12: remove only the three coupled LCRA performance patches after the
+# pinned RC3 series has applied.  The V10 ELF maps the Scudo abort to free()
+# in the nodearray cleanup of bi_register_allocate; this is a targeted
+# rollback, not a proven origin of the corruption.
+RA_ROLLBACK = (
+    "164-ra-keep-lcra-rows-sparse-up-to-a-quarter-of-nodes.patch",
+    "161-ra-update-lcra-constraints-after-spilling.patch",
+    "160-ra-build-lcra-constraints-once-per-pass-cheaply.patch",
+)
+RA_PATH = "src/panfrost/compiler/bifrost/bi_ra.c"
+RA_ENTRY = "bi_register_allocate(bi_context *ctx)\n{"
+RA_LOG = r'''bi_register_allocate(bi_context *ctx)
+{
+   if (ctx->ssa_alloc >= 8192) {
+      static unsigned mt6985_ra_large;
+      unsigned n = __atomic_add_fetch(&mt6985_ra_large, 1, __ATOMIC_RELAXED);
+      if (n <= 16 || (n & (n - 1)) == 0)
+         mesa_logi("[MT6985-V12] LCRA baseline nodes=%u arch=%u count=%u",
+                   ctx->ssa_alloc, ctx->arch, n);
+   }'''
 
-def fix_draw_address(src):
-    if "[MT6985-V11] provoking-vertex helper" in src:
-        raise ValueError("Already patched draw address")
+def trace_ra_baseline(src):
+    for removed in ("lcra_flush_pending", "bi_update_lcra"):
+        if removed in src:
+            raise ValueError("RA rollback incomplete: " + removed)
+    if "[MT6985-V12] LCRA baseline" in src:
+        raise ValueError("RA trace already applied")
     if '#include "util/log.h"' not in src:
-        src = replace_one(src, '#include "util/bitscan.h"',
-                          '#include "util/bitscan.h"\n#include "util/log.h"')
-    if DRAW_ADDR_ANCHOR in src:
-        print("MT6985 V11: fixed 32-bit provoking-vertex helper address")
-        return replace_one(src, DRAW_ADDR_ANCHOR, DRAW_ADDR_FIX)
-    if DRAW_ADDR_WIDE in src:
-        print("MT6985 V11: upstream already uses 64-bit address; adding trace")
-        return replace_one(src, DRAW_ADDR_WIDE, DRAW_ADDR_FIX)
-    raise ValueError("Unexpected provoking-vertex helper implementation; inspect patched Mesa")
+        src = replace_one(src, '#include "util/u_memory.h"',
+                          '#include "util/u_memory.h"\n#include "util/log.h"')
+    return replace_one(src, RA_ENTRY, RA_LOG)
 
-def test_draw_address():
-    for anchor in (DRAW_ADDR_ANCHOR, DRAW_ADDR_WIDE):
-        out = fix_draw_address('#include "util/bitscan.h"\n' + anchor)
-        assert "uint32_t fn_addr" not in out
-        assert "uint64_t fn_addr" in out
-        assert "(uint64_t)fn_idx * fn_stride" in out
-        assert out.count("cs_move64_to(b, addr_reg, fn_addr);") == 1
-        assert out.count('#include "util/log.h"') == 1
-        assert "fn_addr >> 32" in out
+def ra_patch_paths():
+    root = Path(__file__).resolve().parents[1] / "patches" / "csf-v11"
+    patches = [root / name for name in RA_ROLLBACK]
+    expected = "diff --git a/" + RA_PATH + " b/" + RA_PATH
+    for patch in patches:
+        headers = [line for line in patch.read_text().splitlines()
+                   if line.startswith("diff --git ")]
+        if headers != [expected]:
+            raise ValueError("RA rollback patch scope changed: " + str(patch))
+    return patches
+
+def rollback_ra(mesa):
+    import subprocess
+    target = mesa / RA_PATH
+    before = target.read_bytes()
+    if not all(token in before for token in
+               (b"lcra_flush_pending", b"bi_update_lcra")):
+        raise ValueError("unexpected RC3 register allocator; refuse rollback")
+    # Each reverse must match the pinned, fully patched tree. Restore the
+    # original source on any failure; do not build a half-reverted compiler.
+    try:
+        for patch in ra_patch_paths():
+            cmd = ["git", "-C", str(mesa.resolve()), "apply", "--reverse"]
+            subprocess.run(cmd + ["--check", str(patch)], check=True)
+            subprocess.run(cmd + [str(patch)], check=True)
+        target.write_text(trace_ra_baseline(target.read_text()))
+    except BaseException:
+        target.write_bytes(before)
+        raise
+    print("MT6985 V12: reverted LCRA patches 164, 161, 160 only")
+
+def test_ra_baseline():
+    assert len(ra_patch_paths()) == 3
+    fixture = '#include "util/u_memory.h"\n' + RA_ENTRY + "\n}"
+    out = trace_ra_baseline(fixture)
+    assert out.count("[MT6985-V12] LCRA baseline") == 1
+    assert out.count('#include "util/log.h"') == 1
+    assert "ctx->ssa_alloc >= 8192" in out
+    for broken in (out, fixture + "\nlcra_flush_pending", fixture + "\nbi_update_lcra"):
         try:
-            fix_draw_address(out)
+            trace_ra_baseline(broken)
         except ValueError:
             pass
         else:
-            raise AssertionError("Double draw address patch not rejected")
-    print("MT6985 V11 full-width draw address fixture: PASS")
+            raise AssertionError("invalid RA state accepted")
+    print("MT6985 V12 RA rollback scope and trace fixture: PASS")
 
 
 def test_patch(path):
@@ -406,13 +443,13 @@ def test_patch(path):
     assert "size == rounded" in fd_fixture
     assert "if (matches == 1)" in fd_fixture
     assert "rc = -EINVAL;" in fd_fixture
-    assert "[MT6985-V10] fd candidate" in fd_fixture
+    assert "[MT6985-V12] fd candidate" in fd_fixture
     test_release()
     test_kbase_copy()
     test_sync_release()
     test_gralloc_usage()
     test_ahb_usage()
-    test_draw_address()
+    test_ra_baseline()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -440,7 +477,6 @@ if __name__ == "__main__":
         dev.write_text(fix_kbase_copy(dev.read_text()))
         print("MT6985: Kbase uses ordered queue submit instead of DRM copy callback")
         print("MT6985: ANB import reuses validated mapper fd")
-        draw = a.mesa / "src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c"
-        draw.write_text(fix_draw_address(draw.read_text()))
+        rollback_ra(a.mesa)
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")
