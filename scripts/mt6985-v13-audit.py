@@ -140,6 +140,16 @@ def validate(root, full):
         cleanup = backend[backend.index("pan_kmod_bo_cleanup("):]
         if cleanup.index("simple_mtx_lock") > cleanup.index("if (bo->has_pending_deferred_syncs)"):
             raise ValueError("deferred sync cleanup lock ordering")
+        sync_start = kbase.index("\nkbase_kmod_flush_bo_map_syncs(")
+        sync_end = kbase.index("\n}\n", sync_start)
+        sync = kbase[sync_start:sync_end]
+        if sync.count("p_atomic_set(&kd->csf_error, true);") != 2 or "invalid Kbase MEM_SYNC mapping" not in sync:
+            raise ValueError("Kbase MEM_SYNC error latch missing")
+        qsync = queue.index("kbase: failed submit cache synchronization")
+        if "pan_kmod_flush_bo_map_syncs(dev->kmod.dev);" not in queue[qsync-400:qsync]:
+            raise ValueError("submit cache failure check missing")
+        if "pan_kmod: deferred cache synchronization failed" not in common:
+            raise ValueError("generic deferred sync error not logged")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

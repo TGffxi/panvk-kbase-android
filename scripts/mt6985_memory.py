@@ -732,6 +732,58 @@ def cache_sync_cleanup(s):
    simple_mtx_unlock(&dev->pending_bo_syncs.lock);""")
 
 
+
+def kbase_sync_failure(s):
+    def edit(b):
+        b = once(b, """   util_dynarray_foreach(&dev->pending_bo_syncs.array,""", """   struct kbase_kmod_dev *kd =
+      container_of(dev, struct kbase_kmod_dev, base);
+   util_dynarray_foreach(&dev->pending_bo_syncs.array,""")
+        b = once(b, """      struct kbase_ioctl_mem_sync req = {""", """      /* Never form a user address outside the cached CPU mapping. */
+      if (!kbase_bo->cpu_ptr ||
+          sync->start >= sync->bo->size ||
+          !sync->size || sync->size > sync->bo->size - sync->start ||
+          sync->start > UINTPTR_MAX - (uintptr_t)kbase_bo->cpu_ptr ||
+          sync->size - 1 > UINTPTR_MAX -
+             (uintptr_t)kbase_bo->cpu_ptr - sync->start) {
+         mesa_loge("MT6985 V13: invalid Kbase MEM_SYNC mapping");
+         if (kd->is_csf)
+            p_atomic_set(&kd->csf_error, true);
+         return -1;
+      }
+      struct kbase_ioctl_mem_sync req = {""")
+        return once(b, """         mesa_loge("kbase: KBASE_IOCTL_MEM_SYNC failed: %s", strerror(errno));
+         return -1;""", """         mesa_loge("kbase: KBASE_IOCTL_MEM_SYNC failed: %s", strerror(errno));
+         /* The generic API is void: persist failure until Vulkan observes
+          * it. Never silently submit commands after a failed cache clean. */
+         if (kd->is_csf)
+            p_atomic_set(&kd->csf_error, true);
+         return -1;""")
+    return function(s, "kbase_kmod_flush_bo_map_syncs", edit)
+
+def sync_failure_common(s):
+    return once(s, """   ASSERTED int ret = dev->ops->flush_bo_map_syncs(dev);
+   assert(!ret);""", """   int ret = dev->ops->flush_bo_map_syncs(dev);
+   if (ret)
+      mesa_loge("pan_kmod: deferred cache synchronization failed");
+   /* The Kbase CSF backend latches errors before returning. Clear the
+    * batch even on failure: it contains borrowed BO pointers, including
+    * possibly the BO currently being destroyed. Never retain stale refs. */""")
+
+def sync_failure_queue(s):
+    s = once(s, """   /* Flush pending synchronization requests before submitting the job, to
+    * make sure things are GPU-visible. */
+   pan_kmod_flush_bo_map_syncs(dev->kmod.dev);""", """   /* Flush pending synchronization requests before submitting the job, to
+    * make sure things are GPU-visible. */
+   if (kbase_kmod_csf_has_error(dev->kmod.dev))
+      return vk_queue_set_lost(&queue->vk,
+                               "kbase: error before submit cache synchronization");
+   pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
+   if (kbase_kmod_csf_has_error(dev->kmod.dev))
+      return vk_queue_set_lost(&queue->vk,
+                               "kbase: failed submit cache synchronization");""")
+    return s
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -747,7 +799,10 @@ def apply(root):
         changes[vk / f"csf/panvk_vX_cmd_{f}.c"] = lambda s: once(s, TSD_COPY_OLD, TSD_COPY_NEW)
     # Calculate every change before writing any file; fail on source drift.
     updates = {p: fn(p.read_text()) for p, fn in changes.items()}
-    for p, fn in ((root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
+    for p, fn in ((root / "src/panfrost/lib/kmod/kbase_kmod.c", kbase_sync_failure),
+                  (root / "src/panfrost/lib/kmod/pan_kmod.c", sync_failure_common),
+                  (vk / "csf/panvk_vX_gpu_queue.c", sync_failure_queue),
+                  (root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
                   (root / "src/panfrost/lib/kmod/pan_kmod_backend.h", cache_sync_cleanup),
                   (vk / "panvk_image.c", bc_bind_bounds),
                   (vk / "panvk_vX_cmd_meta.c", bc_bounds),
