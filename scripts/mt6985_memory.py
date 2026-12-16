@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""V13 memory generation ownership, cache hysteresis and bounded BO telemetry.
+
+Adapt selected ideas from upstream csf-v11/226, 227, 231 and 232 to RC3.
+No sparse TLS aliases; no unverified kernel layout changes.
+"""
+from pathlib import Path
+import re
+
+def once(s, old, new):
+    if s.count(old) != 1:
+        raise ValueError(f"V13 memory anchor expected once: {old[:150]}")
+    return s.replace(old, new, 1)
+
+def function(s, name, fn):
+    start = s.index("\n" + name + "(")
+    end = s.index("\n}\n", start) + 3
+    return s[:start] + fn(s[start:end]) + s[end:]
+
+def device_header(s):
+    return once(s, """   /* Device-wide thread local storage shared by all command buffers. The
+    * last BO is the current one; outgrown ones stay alive for command
+    * buffers that still point at them. */
+   struct {
+      simple_mtx_t lock;
+      struct util_dynarray bos;
+   } tls;""", """   /* One current TLS generation, plus references in recorded command
+    * buffers. All accesses to the generation/stride are under this lock. */
+   struct {
+      simple_mtx_t lock;
+      struct panvk_priv_bo *current;
+      uint32_t stride;
+      uint32_t small_uses;
+   } tls;""")
+
+def device_source(s):
+    s = once(s, """   util_dynarray_foreach(&dev->tls.bos, struct panvk_priv_bo *, bo)
+      panvk_priv_bo_unref(*bo);
+   util_dynarray_fini(&dev->tls.bos);""", """   panvk_priv_bo_unref(dev->tls.current);
+   dev->tls.current = NULL;""")
+    return once(s, "   util_dynarray_init(&device->tls.bos, NULL);", """   device->tls.current = NULL;
+   device->tls.stride = 0;
+   device->tls.small_uses = 0;""")
+
+def cmd_header(s):
+    return once(s, "   struct list_head push_sets;", """   struct list_head push_sets;
+   /* Holds the generation used by this recording until reset/destroy. */
+   struct panvk_priv_bo *mt6985_tls_bo;""") + ""
+
+TLS_GET = """get_device_tls(struct panvk_cmd_buffer *cmdbuf, uint64_t size,
+               uint32_t wanted, uint32_t *actual_stride)
+{
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   uint64_t addr = 0;
+
+   /* EndCommandBuffer emits TLS once per recording. Never replace a
+    * recording's reference without reset, even in a release build. */
+   if (cmdbuf->mt6985_tls_bo) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_UNKNOWN);
+      return 0;
+   }
+
+   simple_mtx_lock(&dev->tls.lock);
+   struct panvk_priv_bo *cur = dev->tls.current;
+   bool grow = !cur || dev->tls.stride < wanted ||
+               pan_kmod_bo_size(cur->bo) < size;
+   bool shrink = !grow &&
+      mt6985_tls_should_shrink(dev->tls.stride, wanted, &dev->tls.small_uses);
+   if (grow || shrink) {
+      struct panvk_priv_bo *bo = NULL;
+      if (panvk_priv_bo_create(
+             dev, size,
+             panvk_device_adjust_bo_flags(dev, PAN_KMOD_BO_FLAG_NO_MMAP),
+             VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &bo) == VK_SUCCESS) {
+         struct panvk_priv_bo *old = cur;
+         dev->tls.current = bo;
+         dev->tls.stride = wanted;
+         dev->tls.small_uses = 0;
+         cur = bo;
+         /* Other recordings own refs independently of this device ref. */
+         panvk_priv_bo_unref(old);
+         mesa_logi("MT6985 V13 TLS generation: stride=%u bytes=%llu",
+                   wanted, (unsigned long long)size);
+      } else if (grow) {
+         cur = NULL; /* Keep old device ref, but it is too small for this job. */
+      } else {
+         dev->tls.small_uses = 0; /* Optional shrink failure: reuse. */
+      }
+   }
+
+   if (cur) {
+      cmdbuf->mt6985_tls_bo = panvk_priv_bo_ref(cur);
+      addr = cur->addr.dev;
+      *actual_stride = dev->tls.stride;
+   }
+   simple_mtx_unlock(&dev->tls.lock);
+
+   if (!addr)
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   return addr;
+}
+"""
+
+def command_source(s):
+    s = once(s, '#include "panvk_cmd_pool.h"', '#include "panvk_cmd_pool.h"\n#include "mt6985_memory_policy.h"')
+    # Drop the obsolete 097 comment together with its get_device_tls body.
+    begin = s.index("/* Mali indexes TLS by (core, thread slot)")
+    end = s.index("\nstatic void\nemit_tls(", begin)
+    s = s[:begin] + """/* Full TLS backing (not sparse aliases). All descriptors using a
+ * generation must use the same stride. Device and recording own refs. */
+static uint64_t
+""" + TLS_GET + s[end:]
+    s = once(s, """   if (cmdbuf->state.tls.info.tls.size) {
+      unsigned thread_tls_alloc =
+         pan_query_thread_tls_alloc(&phys_dev->kmod.dev->props);
+      unsigned size = pan_get_total_stack_size(cmdbuf->state.tls.info.tls.size,
+                                               thread_tls_alloc, core_id_range);
+
+      cmdbuf->state.tls.info.tls.ptr = get_device_tls(cmdbuf, size);
+   }""", """   uint32_t actual_stride = 0;
+   if (cmdbuf->state.tls.info.tls.size) {
+      unsigned thread_tls_alloc =
+         pan_query_thread_tls_alloc(&phys_dev->kmod.dev->props);
+      uint32_t wanted;
+      uint64_t span;
+      if (!mt6985_tls_layout(cmdbuf->state.tls.info.tls.size,
+                             thread_tls_alloc, core_id_range, &wanted, &span)) {
+         vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+         return;
+      }
+      cmdbuf->state.tls.info.tls.ptr =
+         get_device_tls(cmdbuf, span, wanted, &actual_stride);
+      if (!cmdbuf->state.tls.info.tls.ptr)
+         return;
+   }""")
+    s = once(s, """      GENX(pan_emit_tls)(&cmdbuf->state.tls.info, cmdbuf->state.tls.desc.cpu);""", """      struct pan_tls_info info = cmdbuf->state.tls.info;
+      if (actual_stride)
+         info.tls.size = actual_stride;
+      GENX(pan_emit_tls)(&info, cmdbuf->state.tls.desc.cpu);""")
+    # Both lifetime hooks are independent of whether the app trims its pool.
+    s = function(s, "panvk_reset_cmdbuf", lambda b: once(b, "   vk_command_buffer_reset(&cmdbuf->vk);", """   vk_command_buffer_reset(&cmdbuf->vk);
+   panvk_priv_bo_unref(cmdbuf->mt6985_tls_bo);
+   cmdbuf->mt6985_tls_bo = NULL;"""))
+    s = function(s, "panvk_destroy_cmdbuf", lambda b: once(b, "   panvk_pool_cleanup(&cmdbuf->cs_pool);", """   panvk_priv_bo_unref(cmdbuf->mt6985_tls_bo);
+   cmdbuf->mt6985_tls_bo = NULL;
+   panvk_pool_cleanup(&cmdbuf->cs_pool);"""))
+    return s
+
+TSD_COPY_OLD = """      cs_move64_to(b, cs_scratch_reg64(b, 0), cmdbuf->state.tls.desc.gpu);
+      cs_load64_to(b, cs_scratch_reg64(b, 2), cs_scratch_reg64(b, 0), 8);
+      cs_move64_to(b, cs_scratch_reg64(b, 0), tsd);
+      cs_store64(b, cs_scratch_reg64(b, 2), cs_scratch_reg64(b, 0), 8);
+      cs_flush_stores(b);"""
+TSD_COPY_NEW = """      /* TLS pointer and stride belong to the same generation. Word 0
+       * contains only TLS Size (v10-v14 LOCAL_STORAGE); WLS is untouched. */
+      cs_move64_to(b, cs_scratch_reg64(b, 0), cmdbuf->state.tls.desc.gpu);
+      cs_load64_to(b, cs_scratch_reg64(b, 2), cs_scratch_reg64(b, 0), 8);
+      cs_load32_to(b, cs_scratch_reg32(b, 4), cs_scratch_reg64(b, 0), 0);
+      cs_move64_to(b, cs_scratch_reg64(b, 0), tsd);
+      cs_store64(b, cs_scratch_reg64(b, 2), cs_scratch_reg64(b, 0), 8);
+      cs_store32(b, cs_scratch_reg32(b, 4), cs_scratch_reg64(b, 0), 0);
+      cs_flush_stores(b);"""
+
+def pool_header(s):
+    s = once(s, '#include "panvk_mempool.h"', '#include "panvk_mempool.h"\n#include "mt6985_memory_policy.h"')
+    return once(s, "   struct list_head push_sets;", """   struct list_head push_sets;
+   struct mt6985_pool_history mt6985_history;""")
+
+POOL_RESET_OLD = """   VK_FROM_HANDLE(panvk_cmd_pool, pool, commandPool);
+   VkResult result = vk_common_ResetCommandPool(_device, commandPool, flags);
+
+   if (result == VK_SUCCESS &&
+       (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT))
+      mt6985_release_free_pool_bos(pool);
+
+   return result;"""
+POOL_RESET_NEW = """   VK_FROM_HANDLE(panvk_cmd_pool, pool, commandPool);
+   VK_FROM_HANDLE(panvk_device, device, _device);
+   const bool release = flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT;
+   /* Limit policy to Kbase CSF; never trim live command buffers. */
+   const bool autotrim = !release &&
+      to_panvk_physical_device(device->vk.physical)->kbase_node_path[0] &&
+      pan_arch(device->kmod.dev->props.gpu_id) >= 10;
+   struct panvk_bo_pool *pools[MT6985_POOL_COUNT] = {
+      &pool->cs_bo_pool, &pool->desc_bo_pool, &pool->varying_bo_pool,
+      &pool->tls_bo_pool, &pool->tls_big_bo_pool,
+   };
+   uint32_t before[MT6985_POOL_COUNT] = {0};
+   if (autotrim) {
+      for (unsigned i = 0; i < MT6985_POOL_COUNT; ++i)
+         before[i] = list_length(&pools[i]->free_bos);
+   }
+   VkResult result = vk_common_ResetCommandPool(_device, commandPool, flags);
+
+   if (result == VK_SUCCESS && release) {
+      mt6985_release_free_pool_bos(pool);
+      pool->mt6985_history = (struct mt6985_pool_history){0};
+   } else if (result == VK_SUCCESS && autotrim) {
+      for (unsigned i = 0; i < MT6985_POOL_COUNT; ++i) {
+         uint32_t after = list_length(&pools[i]->free_bos);
+         uint32_t used = after > before[i] ? after - before[i] : 0;
+         uint32_t keep = mt6985_pool_keep(&pool->mt6985_history, i, used);
+         while (after > keep && !list_is_empty(&pools[i]->free_bos)) {
+            struct panvk_priv_bo *bo = list_last_entry(
+               &pools[i]->free_bos, struct panvk_priv_bo, node);
+            list_del(&bo->node);
+            panvk_priv_bo_unref(bo);
+            --after;
+         }
+      }
+      mt6985_pool_next_reset(&pool->mt6985_history);
+   }
+   return result;"""
+
+def pool_source(s):
+    s = once(s, '#include "panvk_device.h"', '#include "panvk_device.h"\n#include "panvk_priv_bo.h"\n#include "pan_props.h"')
+    s = once(s, "pool = vk_alloc2(&device->vk.alloc, pAllocator, sizeof(*pool), 8,", "pool = vk_zalloc2(&device->vk.alloc, pAllocator, sizeof(*pool), 8,")
+    s = once(s, POOL_RESET_OLD, POOL_RESET_NEW)
+    return function(s, "panvk_TrimCommandPool", lambda b: once(b,
+        "   mt6985_release_free_pool_bos(pool);",
+        """   mt6985_release_free_pool_bos(pool);
+   pool->mt6985_history = (struct mt6985_pool_history){0};"""))
+
+# Counts track bytes of BO VA, not RSS/committed pages. Imported backing
+# can be shared or multiply mapped. No claim that these are physical bytes.
+STATS_HELPER = """static void
+mt6985_bo_report(struct kbase_kmod_dev *kd, const char *why)
+{
+   if (!kd->is_csf)
+      return;
+   mesa_logi("MT6985 V13 BO %s: native=%llu/%llu bytes dma=%llu/%llu bytes "
+             "allocs=%llu frees=%llu (VA bytes, not RSS)",
+             why,
+             (unsigned long long)__atomic_load_n(&kd->mt6985_stats.native_live, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&kd->mt6985_stats.native_bytes, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&kd->mt6985_stats.dma_live, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&kd->mt6985_stats.dma_bytes, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&kd->mt6985_stats.allocs, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&kd->mt6985_stats.frees, __ATOMIC_RELAXED));
+}
+
+static void
+mt6985_bo_track(struct kbase_kmod_dev *kd, struct kbase_kmod_bo *bo)
+{
+   if (!kd->is_csf)
+      return;
+   bo->mt6985_tracked = true;
+   bool dma = bo->dmabuf_fd >= 0;
+   __atomic_add_fetch(dma ? &kd->mt6985_stats.dma_live :
+                           &kd->mt6985_stats.native_live, 1, __ATOMIC_RELAXED);
+   __atomic_add_fetch(dma ? &kd->mt6985_stats.dma_bytes :
+                           &kd->mt6985_stats.native_bytes, bo->base.size, __ATOMIC_RELAXED);
+   uint64_t n = __atomic_add_fetch(&kd->mt6985_stats.allocs, 1, __ATOMIC_RELAXED);
+   if (n <= 8 || !(n & 1023))
+      mt6985_bo_report(kd, "sample");
+}
+
+static void
+mt6985_bo_untrack(struct kbase_kmod_dev *kd, struct kbase_kmod_bo *bo)
+{
+   if (!kd->is_csf || !bo->mt6985_tracked)
+      return;
+   bo->mt6985_tracked = false;
+   bool dma = bo->dmabuf_fd >= 0;
+   __atomic_sub_fetch(dma ? &kd->mt6985_stats.dma_live :
+                           &kd->mt6985_stats.native_live, 1, __ATOMIC_RELAXED);
+   __atomic_sub_fetch(dma ? &kd->mt6985_stats.dma_bytes :
+                           &kd->mt6985_stats.native_bytes, bo->base.size, __ATOMIC_RELAXED);
+   uint64_t n = __atomic_add_fetch(&kd->mt6985_stats.frees, 1, __ATOMIC_RELAXED);
+   if (!(n & 1023))
+      mt6985_bo_report(kd, "free sample");
+}
+
+"""
+
+def kbase_source(s):
+    s = once(s, "   uint32_t csf_event_reader; /* atomic, one blocking read at a time */",
+        """   uint32_t csf_event_reader; /* atomic, one blocking read at a time */
+   struct {
+      uint64_t native_live, native_bytes, dma_live, dma_bytes, allocs, frees;
+   } mt6985_stats;""")
+    s = once(s, "   bool cpu_gpu_coherent;", "   bool cpu_gpu_coherent;\n   bool mt6985_tracked;")
+    # Put helpers after both full structs, before any use.
+    s = once(s, "\nbool\nkbase_kmod_supports_dmabuf(", "\n" + STATS_HELPER + "bool\nkbase_kmod_supports_dmabuf(")
+    s = once(s, "   p_atomic_set(&kbase_dev->csf_event_reader, 0);", """   memset(&kbase_dev->mt6985_stats, 0, sizeof(kbase_dev->mt6985_stats));
+   p_atomic_set(&kbase_dev->csf_event_reader, 0);""")
+    for name in ("kbase_kmod_import_dmabuf", "kbase_kmod_bo_alloc"):
+        s = function(s, name, lambda b: once(b, "   return &kbase_bo->base;",
+            "   mt6985_bo_track(kbase_dev, kbase_bo);\n   return &kbase_bo->base;"))
+    s = function(s, "kbase_kmod_bo_free", lambda b: once(b, "   pan_kmod_bo_cleanup(bo);", """   mt6985_bo_untrack(container_of(bo->dev, struct kbase_kmod_dev, base), kbase_bo);
+   pan_kmod_bo_cleanup(bo);"""))
+    s = function(s, "kbase_kmod_dev_destroy", lambda b: once(b,
+        "   pan_kmod_dev_cleanup(dev);",
+        '   mt6985_bo_report(kbase_dev, "before context destroy");\n   pan_kmod_dev_cleanup(dev);'))
+    s = once(s, 'mesa_logi("kbase_kmod_bo_alloc_dmabuf: succeeded for',
+        'mesa_log(MESA_LOG_DEBUG, MESA_LOG_TAG, "kbase_kmod_bo_alloc_dmabuf: succeeded for')
+    s = once(s, 'mesa_logi("kbase: import flags=',
+        'mesa_log(MESA_LOG_DEBUG, MESA_LOG_TAG, "kbase: import flags=')
+    # This is the same context-error latch already used for queue loss.
+    s = function(s, "kbase_kmod_vm_query_state", lambda b: once(b,
+        "   return PAN_KMOD_VM_USABLE;", """   if (kbase_kmod_csf_has_error(vm->dev))
+      return PAN_KMOD_VM_FAULTY;
+   return PAN_KMOD_VM_USABLE;"""))
+    return s
+
+def apply(root):
+    vk = root / "src/panfrost/vulkan"
+    changes = {
+        vk / "panvk_device.h": device_header,
+        vk / "panvk_vX_device.c": device_source,
+        vk / "csf/panvk_cmd_buffer.h": cmd_header,
+        vk / "csf/panvk_vX_cmd_buffer.c": command_source,
+        vk / "panvk_cmd_pool.h": pool_header,
+        vk / "panvk_cmd_pool.c": pool_source,
+        root / "src/panfrost/lib/kmod/kbase_kmod.c": kbase_source,
+    }
+    for f in ("dispatch", "draw", "precomp"):
+        changes[vk / f"csf/panvk_vX_cmd_{f}.c"] = lambda s: once(s, TSD_COPY_OLD, TSD_COPY_NEW)
+    # Calculate every change before writing any file; fail on source drift.
+    updates = {p: fn(p.read_text()) for p, fn in changes.items()}
+    for p, content in updates.items():
+        p.write_text(content)
+    (vk / "mt6985_memory_policy.h").write_bytes(
+        Path(__file__).with_name("mt6985_memory_policy.h").read_bytes())
+    print("MT6985 V13: TLS generations, checked size/stride, pool hysteresis, BO accounting")
+
+def selftest():
+    assert "cs_load32_to" in once(TSD_COPY_OLD, TSD_COPY_OLD, TSD_COPY_NEW)
+    assert TSD_COPY_NEW.index("cs_load32_to") < TSD_COPY_NEW.index("cs_store32")
+    assert TSD_COPY_NEW.index("cs_store32") < TSD_COPY_NEW.index("cs_flush_stores")
+    assert TLS_GET.index("dev->tls.current = bo") < TLS_GET.index("panvk_priv_bo_unref(old)")
+    assert TLS_GET.index("panvk_priv_bo_ref(cur)") < TLS_GET.index("simple_mtx_unlock")
+    assert POOL_RESET_NEW.index("vk_common_ResetCommandPool") < POOL_RESET_NEW.index("list_del")
+    for invalid in ("", TSD_COPY_OLD * 2):
+        try:
+            once(invalid, TSD_COPY_OLD, TSD_COPY_NEW)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("TLS copy drift not rejected")
+    print("MT6985 V13 memory transformation fixtures: PASS")

@@ -18,6 +18,8 @@ jobs:
         run: |
           python3 -c "import json; assert json.load(open('sources.lock'))['mesaCommit']=='5a07217f034b3e50d8c7c7794f97a2df1742613b'"
           python3 scripts/mt6985-wsi-trace.py --self-test patches/wsi/016-android-surface-swapchain.patch
+      - name: Host C memory-policy regression
+        run: cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all scripts/mt6985_memory_policy_test.c -o /tmp/mt6985-policy && /tmp/mt6985-policy
       - name: Install host build dependencies
         run: |
           sudo apt-get update

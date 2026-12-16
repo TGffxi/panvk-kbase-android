@@ -796,6 +796,8 @@ def test_v13_address_lifetime():
     print("MT6985 V13 address/lifetime fixtures: PASS")
 
 
+import mt6985_memory
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -829,6 +831,7 @@ def test_patch(path):
     test_v13_stability()
     test_v13_memory_fault()
     test_v13_address_lifetime()
+    mt6985_memory.selftest()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -860,5 +863,6 @@ if __name__ == "__main__":
         v13_stability(a.mesa)
         v13_memory_fault(a.mesa)
         v13_address_lifetime(a.mesa)
+        mt6985_memory.apply(a.mesa)
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")

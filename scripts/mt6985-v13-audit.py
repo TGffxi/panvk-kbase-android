@@ -68,6 +68,29 @@ def validate(root, full):
         reset = pool[pool.index("panvk_ResetCommandPool("):pool.index("panvk_TrimCommandPool(")]
         if reset.index("vk_common_ResetCommandPool") > reset.index("mt6985_release_free_pool_bos(pool)"):
             raise ValueError("pool reset release ordering")
+        policy = check(root, vk + "mt6985_memory_policy.h",
+              ["mt6985_tls_layout", "mt6985_pool_keep", "MT6985_TLS_SHRINK_USES 128u"])
+        check(root, vk + "panvk_device.h", ["struct panvk_priv_bo *current;", "uint32_t small_uses;"])
+        check(root, vk + "panvk_vX_device.c",
+              ["panvk_priv_bo_unref(dev->tls.current);", "device->tls.current = NULL;"],
+              ["dev->tls.bos", "device->tls.bos"])
+        tls = check(root, vk + "csf/panvk_vX_cmd_buffer.c",
+              ["mt6985_tls_layout(", "cmdbuf->mt6985_tls_bo = panvk_priv_bo_ref(cur);",
+               "info.tls.size = actual_stride;", "mt6985_tls_should_shrink("],
+              ["dev->tls.bos", "pan_get_total_stack_size(cmdbuf->state.tls.info.tls.size"])
+        if tls.count("panvk_priv_bo_unref(cmdbuf->mt6985_tls_bo);") != 2:
+            raise ValueError("TLS recording references not released on reset AND destroy")
+        for stage in ("dispatch", "draw", "precomp"):
+            check(root, vk + "csf/panvk_vX_cmd_" + stage + ".c",
+                ["TLS pointer and stride belong to the same generation",
+                 "cs_load32_to(b, cs_scratch_reg32(b, 4), cs_scratch_reg64(b, 0), 0);",
+                 "cs_store32(b, cs_scratch_reg32(b, 4), cs_scratch_reg64(b, 0), 0);"])
+        if "mt6985_pool_keep(&pool->mt6985_history" not in reset or "mt6985_pool_next_reset" not in reset:
+            raise ValueError("pool hysteresis absent")
+        if kbase.count("mt6985_bo_track(kbase_dev, kbase_bo);") != 2:
+            raise ValueError("native/import BO accounting not balanced at construction")
+        if "mt6985_bo_untrack(container_of(bo->dev" not in kbase or "VA bytes, not RSS" not in kbase:
+            raise ValueError("BO accounting release or units missing")
         wait = queue.index("fatal CSF notification while waiting")
         if "kbase_kmod_csf_has_error(dev->kmod.dev)" not in queue[wait-550:wait]:
             raise ValueError("CSF fatal latch not checked in wait")
