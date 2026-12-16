@@ -158,7 +158,7 @@ RELEASE_END = "\n#if ANDROID_API_LEVEL >= 26"
 RELEASE_INIT = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_SUBMIT = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_EXPORT = "   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                   &get_fd, pNativeFenceFd);"
-RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V10\",\n                stage, (int)result, n);\n}\n\n"
+RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V11\",\n                stage, (int)result, n);\n}\n\n"
 RELEASE_INIT_FIX = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS) {\n      static unsigned init_errors;\n      mt6985_release_trace(\"init\", result, &init_errors);\n      return result;\n   }"
 RELEASE_SUBMIT_FIX = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS) {\n      static unsigned submit_errors;\n      mt6985_release_trace(device->copy_sync_payloads ? \"copy\" : \"submit\",\n                           result, &submit_errors);\n      return result;\n   }"
 RELEASE_EXPORT_FIX = "   int exported_fd = -1;\n   result = device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                     &get_fd, &exported_fd);\n   if (result == VK_SUCCESS) {\n      *pNativeFenceFd = exported_fd;\n      return VK_SUCCESS;\n   }\n\n   static unsigned export_errors;\n   mt6985_release_trace(\"export\", result, &export_errors);\n   /* GetSemaphoreFd may have exported an fd before failing to reset the\n    * private semaphore. Do not hand an fd from a failed operation to Android. */\n   if (exported_fd >= 0)\n      close(exported_fd);\n\n   /* Only recover the observed UNKNOWN error after a real, successful\n    * QueueSubmit2. Never claim completion after a failed submit or copy.\n    * AOSP allows -1 when the queue is idle and the waits are complete.\n    * https://source.android.com/docs/core/graphics/implement-vulkan */\n   if (result != VK_ERROR_UNKNOWN || device->copy_sync_payloads != NULL)\n      return result;\n\n   result = device->dispatch_table.QueueWaitIdle(_queue);\n   static unsigned idle_results;\n   mt6985_release_trace(\"wait-idle\", result, &idle_results);\n   if (result != VK_SUCCESS)\n      return result;\n\n   /* The queue no longer references this private semaphore; replace it\n    * rather than reusing a possibly still-signaled payload. */\n   device->dispatch_table.DestroySemaphore(vk_device_to_handle(device),\n                                           queue->anb_semaphore, NULL);\n   queue->anb_semaphore = VK_NULL_HANDLE;\n   *pNativeFenceFd = -1;\n   return VK_SUCCESS;"
@@ -339,6 +339,50 @@ def test_ahb_usage():
     print("MT6985 V9 modern Android AHB usage fixture: PASS")
 
 
+
+# V10 hardware 2026-12-16: visible linear display; serialized release
+# success through 8192; later three CSF groups report 0x250002c1,
+# sideband 0; host exits after VK_ERROR_DEVICE_LOST at frame 10565.
+# Related, not identical fault: https://github.com/wonderkast02/panvk-g720-kbase-csf/issues/9
+# Pinned Mesa has a concrete 32-bit truncation in the CS helper address.
+# Correct that defect if still present after the upstream RC3 patches.
+# Do not claim it explains this particular fault until the device passes.
+DRAW_ADDR_ANCHOR = "         uint32_t fn_addr =\n            dev->draw_ctx->fns_bo->addr.dev + fn_idx * fn_stride;\n         cs_move64_to(b, addr_reg, fn_addr);"
+DRAW_ADDR_WIDE = "         uint64_t fn_addr =\n            dev->draw_ctx->fns_bo->addr.dev + fn_idx * fn_stride;\n         cs_move64_to(b, addr_reg, fn_addr);"
+DRAW_ADDR_FIX = "         /* Kbase SAME_VA can be above 4 GiB; CS_CALL consumes 64 bits. */\n         uint64_t fn_addr =\n            dev->draw_ctx->fns_bo->addr.dev + (uint64_t)fn_idx * fn_stride;\n         static unsigned mt6985_fn_calls;\n         unsigned n = __atomic_add_fetch(&mt6985_fn_calls, 1, __ATOMIC_RELAXED);\n         if (n <= 8 || (n & (n - 1)) == 0)\n            mesa_logi(\"[MT6985-V11] provoking-vertex helper high32=0x%x index=%u stride=%u count=%u\",\n                      (unsigned)(fn_addr >> 32), fn_idx, fn_stride, n);\n         cs_move64_to(b, addr_reg, fn_addr);"
+
+def fix_draw_address(src):
+    if "[MT6985-V11] provoking-vertex helper" in src:
+        raise ValueError("Already patched draw address")
+    if '#include "util/log.h"' not in src:
+        src = replace_one(src, '#include "util/bitscan.h"',
+                          '#include "util/bitscan.h"\n#include "util/log.h"')
+    if DRAW_ADDR_ANCHOR in src:
+        print("MT6985 V11: fixed 32-bit provoking-vertex helper address")
+        return replace_one(src, DRAW_ADDR_ANCHOR, DRAW_ADDR_FIX)
+    if DRAW_ADDR_WIDE in src:
+        print("MT6985 V11: upstream already uses 64-bit address; adding trace")
+        return replace_one(src, DRAW_ADDR_WIDE, DRAW_ADDR_FIX)
+    raise ValueError("Unexpected provoking-vertex helper implementation; inspect patched Mesa")
+
+def test_draw_address():
+    for anchor in (DRAW_ADDR_ANCHOR, DRAW_ADDR_WIDE):
+        out = fix_draw_address('#include "util/bitscan.h"\n' + anchor)
+        assert "uint32_t fn_addr" not in out
+        assert "uint64_t fn_addr" in out
+        assert "(uint64_t)fn_idx * fn_stride" in out
+        assert out.count("cs_move64_to(b, addr_reg, fn_addr);") == 1
+        assert out.count('#include "util/log.h"') == 1
+        assert "fn_addr >> 32" in out
+        try:
+            fix_draw_address(out)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Double draw address patch not rejected")
+    print("MT6985 V11 full-width draw address fixture: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -368,6 +412,7 @@ def test_patch(path):
     test_sync_release()
     test_gralloc_usage()
     test_ahb_usage()
+    test_draw_address()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -395,5 +440,7 @@ if __name__ == "__main__":
         dev.write_text(fix_kbase_copy(dev.read_text()))
         print("MT6985: Kbase uses ordered queue submit instead of DRM copy callback")
         print("MT6985: ANB import reuses validated mapper fd")
+        draw = a.mesa / "src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c"
+        draw.write_text(fix_draw_address(draw.read_text()))
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")
