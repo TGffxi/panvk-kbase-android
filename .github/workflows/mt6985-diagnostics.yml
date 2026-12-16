@@ -26,6 +26,8 @@ jobs:
           "$RUNNER_TEMP/mt6985-venv/bin/pip" install 'meson>=1.8,<2' mako pyyaml packaging
           echo "$RUNNER_TEMP/mt6985-venv/bin" >> "$GITHUB_PATH"
           echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
       - name: Prepare NDK
         run: |
           sdkmanager 'ndk;28.2.13676358'
