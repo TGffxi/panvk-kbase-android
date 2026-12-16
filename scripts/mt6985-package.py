@@ -16,11 +16,11 @@ fork = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], te
 if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != fork:
     raise SystemExit("Package source commit does not match workflow checkout")
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 V14 candidate", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-v14-candidate.1", "vendor": "Mesa",
-    "driverVersion": "Mesa 26.3.0-devel MT6985 V14",
+    "schemaVersion": 1, "name": "PanVK MT6985 V14.1 BC control", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-v14.1-bc-control.1", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.1",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "Experimental V14: retains V13.1 BC binding fix and V10 display path; full TLS and preraster extent guards, bounded free WLS slabs, GPU VA lifetime and outstanding CS history, fence progress and completion fixes. Hardware validation pending.",
+    "description": "V14.1 diagnostic. Disable AFRC only for BC graphics shadows. Increased allocation sizes possible. Hardware validation pending.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False

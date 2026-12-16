@@ -310,7 +310,7 @@ def kbase_source(s):
     s = once(s, "   p_atomic_set(&kbase_dev->csf_event_reader, 0);", """   memset(&kbase_dev->mt6985_stats, 0, sizeof(kbase_dev->mt6985_stats));
    p_atomic_set(&kbase_dev->csf_event_reader, 0);
    if (kbase_dev->is_csf)
-      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained");""")
+      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.1 BC AFRC off");""")
     for name in ("kbase_kmod_import_dmabuf", "kbase_kmod_bo_alloc"):
         s = function(s, name, lambda b: once(b, "   return &kbase_bo->base;",
             "   mt6985_bo_track(kbase_dev, kbase_bo);\n   return &kbase_bo->base;"))
@@ -675,6 +675,22 @@ def bc_bounds(s):
 def bc_bind_bounds(s):
     s = once(s, '#include "panvk_device.h"',
              '#include "panvk_device.h"\n#include "mt6985_memory_policy.h"')
+    # Use the same fallback in both layout estimation and shadow creation.
+    s = once(s, 'const unsigned cu = debug_get_num_option("PANVK_BC_AFRC", bc12 ? 24 : 32);',
+             '''const unsigned requested_cu = debug_get_num_option("PANVK_BC_AFRC", bc12 ? 24 : 32);
+   const unsigned cu = 0;
+   static unsigned candidates;
+   if ((requested_cu == 16 || requested_cu == 24 || requested_cu == 32) &&
+       image->bc_format == VK_FORMAT_R8G8B8A8_UNORM &&
+       !(image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) &&
+       pan_query_afrc(&phys_dev->kmod.dev->props)) {
+      unsigned n = __atomic_add_fetch(&candidates, 1, __ATOMIC_RELAXED);
+      if (n <= 8 || !(n & (n - 1)))
+         mesa_logi("MT6985 V14.1 BC layout call=%u fmt=%u requestedCU=%u effectiveCU=0",
+                   n, (unsigned)image->vk.format, requested_cu);
+   }''')
+    s = once(s, '#include "mt6985_memory_policy.h"',
+             '#include "mt6985_memory_policy.h"\n#include "util/log.h"')
     # All checks run before either plane is bound or CRC memory initialized.
     # BC emulation allocates its raw and decoded planes in one BO.
     s = once(s, """   assert(mem);
@@ -704,6 +720,13 @@ def bc_bind_bounds(s):
                              (unsigned long long)dec->data_size_B,
                              (unsigned long long)offset,
                              (unsigned long long)pan_kmod_bo_size(mem->bo));
+      static unsigned accepted;
+      unsigned n = __atomic_add_fetch(&accepted, 1, __ATOMIC_RELAXED);
+      if (n <= 8 || !(n & (n - 1)))
+         mesa_logi("MT6985 V14.1 BC checked=%u gfx=%u fmt=%u levels=%u layers=%u bytes=%llu",
+                   n, (unsigned)image->bc_gfx, (unsigned)image->vk.format,
+                   (unsigned)image->vk.mip_levels, (unsigned)image->vk.array_layers,
+                   (unsigned long long)total);
    }
    if (is_disjoint(image)) {""")
     return s

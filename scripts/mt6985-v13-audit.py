@@ -128,6 +128,8 @@ def validate(root, full):
               ["mt6985_bound_range(mem->addr.dev, pan_kmod_bo_size(mem->bo)",
                "mt6985_bc_binding_extent(raw->slices[0].offset_B",
                "image->bc_decoded_offset,",
+               "MT6985 V14.1 BC checked=", "MT6985 V14.1 BC layout call=",
+               "const unsigned cu = 0;",
                "MT6985 V13.1: BC binding rejected: gfx="],
               ["dec->slices[0].offset_B < raw_end"])
         binding = image.index("mt6985_bound_range(mem->addr.dev")
