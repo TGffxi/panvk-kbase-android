@@ -16,7 +16,7 @@ write("meta.json", {
     "packageVersion": "0.1.0-mt6985-trace.13", "vendor": "Mesa",
     "driverVersion": "Mesa 26.3.0-devel MT6985 V13",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "Experimental V13: V10 display path, V12 LCRA rollback, scoped RC3 backports, conservative synchronization, pool trimming, fatal CSF handling, bounded GPU mappings, TLS generation ownership, cache hysteresis and BO accounting. Hardware validation pending.",
+    "description": "Experimental V13: V10 display path, V12 LCRA rollback, scoped RC3 backports, conservative synchronization, pool trimming, fatal CSF handling, bounded GPU mappings, TLS generation ownership, cache hysteresis, BO accounting and checked compute/descriptor extents. Hardware validation pending.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False

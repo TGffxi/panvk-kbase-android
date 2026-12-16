@@ -85,6 +85,21 @@ def validate(root, full):
                 ["TLS pointer and stride belong to the same generation",
                  "cs_load32_to(b, cs_scratch_reg32(b, 4), cs_scratch_reg64(b, 0), 0);",
                  "cs_store32(b, cs_scratch_reg32(b, 4), cs_scratch_reg64(b, 0), 0);"])
+        check(root, vk + "panvk_mempool.c",
+              ["mt6985_pool_place(pool->transient_offset", "requested > SIZE_MAX - (page - 1)",
+               "info.size > UINT32_MAX"],
+              ["unsigned offset = ALIGN_POT(pool->transient_offset"])
+        check(root, vk + "csf/panvk_vX_cmd_dispatch.c",
+              ["mt6985_wls_instances(dim->x", "mt6985_wls_span(tlsinfo.wls.size"],
+              ["unsigned wls_total_size = pan_calc_total_wls_size"])
+        check(root, vk + "csf/panvk_vX_cmd_precomp.c",
+              ["if (!shader)", "if (!push_uniforms.gpu || !push_uniforms.cpu)", "if (!tsd)"],
+              ["assert(tsd);", "assert(push_uniforms.gpu);"])
+        desc = check(root, vk + "panvk_vX_descriptor_set.c",
+              ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
+        start = desc.index("panvk_per_arch(CreateDescriptorPool)(")
+        if desc.index("mt6985_desc_add(&desc_count", start) > desc.index("VK_MULTIALLOC(ma);", start):
+            raise ValueError("descriptor extent check must precede allocation")
         if "mt6985_pool_keep(&pool->mt6985_history" not in reset or "mt6985_pool_next_reset" not in reset:
             raise ValueError("pool hysteresis absent")
         if kbase.count("mt6985_bo_track(kbase_dev, kbase_bo);") != 2:

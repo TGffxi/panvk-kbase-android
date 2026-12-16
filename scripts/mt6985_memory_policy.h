@@ -79,4 +79,74 @@ mt6985_pool_next_reset(struct mt6985_pool_history *h)
       h->cur[i] = 0;
    }
 }
+
+/* Pool offsets remain 32-bit in RC3. Do not silently wrap an allocation. */
+static inline bool
+mt6985_pool_place(uint32_t used, uint64_t size, uint32_t align,
+                  uint64_t capacity, uint32_t *offset)
+{
+   if (!size || !align || (align & (align - 1)))
+      return false;
+   uint64_t start = ((uint64_t)used + align - 1) & ~((uint64_t)align - 1);
+   if (start > UINT32_MAX || size > UINT32_MAX - start ||
+       start > capacity || size > capacity - start)
+      return false;
+   *offset = (uint32_t)start;
+   return true;
+}
+
+/* Clamp before multiplication. The hardware cannot use more than cap
+ * simultaneous workgroups; a no-work dispatch still gets a valid layout.
+ */
+static inline uint32_t
+mt6985_wls_instances(uint32_t x, uint32_t y, uint32_t z, uint32_t cap)
+{
+   if (!cap)
+      return 0;
+   if (!x || !y || !z)
+      return 1;
+   const uint32_t dims[3] = {x, y, z};
+   uint32_t n = 1;
+   for (unsigned i = 0; i < 3; ++i) {
+      uint64_t rounded = 1;
+      while (rounded < dims[i] && rounded < cap)
+         rounded <<= 1;
+      if (rounded >= cap || rounded > cap / n)
+         return cap;
+      n *= (uint32_t)rounded;
+   }
+   return n;
+}
+
+/* Match pan_wls_adjust_size, but compute and validate before narrowing. */
+static inline bool
+mt6985_wls_span(uint32_t requested, uint32_t instances, uint32_t cores,
+                uint32_t *bytes)
+{
+   if (!requested || !instances || !cores || cores > 64)
+      return false;
+   uint64_t stride = 128;
+   while (stride < requested)
+      stride <<= 1;
+   if (stride > UINT32_MAX / instances ||
+       stride * instances > UINT32_MAX / cores)
+      return false;
+   *bytes = (uint32_t)(stride * instances * cores);
+   return true;
+}
+
+static inline bool
+mt6985_desc_add(uint64_t *count, uint32_t stride, uint32_t n,
+                uint32_t desc_bytes)
+{
+   if (!desc_bytes)
+      return false;
+   uint64_t limit = UINT32_MAX / desc_bytes;
+   uint64_t add = (uint64_t)stride * n;
+   if (*count > limit || add > limit - *count)
+      return false;
+   *count += add;
+   return true;
+}
+
 #endif

@@ -303,6 +303,103 @@ def kbase_source(s):
    return PAN_KMOD_VM_USABLE;"""))
     return s
 
+
+# Sixth batch: checked compute and descriptor extents, and fail-closed
+# precompiled dispatch. Keep the existing pool offset ABI and cache policy.
+def mempool_bounds(s):
+    s = once(s, '#include "panvk_mempool.h"', '#include "panvk_mempool.h"\n#include "mt6985_memory_policy.h"')
+    s = once(s, """   size_t bo_sz = ALIGN_POT(MAX2(pool->base.slab_size, sz),
+                            panvk_get_gpu_page_size(pool->dev));""", """   size_t page = panvk_get_gpu_page_size(pool->dev);
+   size_t requested = MAX2(pool->base.slab_size, sz);
+   if (!page || (page & (page - 1)) || requested > SIZE_MAX - (page - 1)) {
+      errno = EINVAL;
+      return NULL;
+   }
+   size_t bo_sz = ALIGN_POT(requested, page);""")
+    s = once(s, """   assert(info.alignment == util_next_power_of_two(info.alignment));""", """   /* RC3 panvk_priv_mem.offset and transient_offset are unsigned.
+    * Reject unrepresentable ranges before allocation, not after wrapping. */
+   if (!info.size || info.size > UINT32_MAX || !info.alignment ||
+       (info.alignment & (info.alignment - 1))) {
+      errno = EINVAL;
+      return (struct panvk_priv_mem){0};
+   }""")
+    s = once(s, """   unsigned offset = ALIGN_POT(pool->transient_offset, info.alignment);
+
+   /* If we don't fit, allocate a new backing */
+   if (unlikely(bo == NULL || offset + info.size > pan_kmod_bo_size(bo->bo))) {""", """   uint32_t offset = 0;
+
+   /* If we don't fit, allocate a new backing; all arithmetic checked. */
+   if (unlikely(bo == NULL ||
+                !mt6985_pool_place(pool->transient_offset, info.size,
+                                   info.alignment, pan_kmod_bo_size(bo->bo),
+                                   &offset))) {""")
+    return s
+
+def compute_bounds(s):
+    s = once(s, '#include "pan_desc.h"', '#include "pan_desc.h"\n#include "mt6985_memory_policy.h"')
+    s = once(s, """      tlsinfo.wls.instances = pan_calc_wls_instances(
+         &cs->cs.local_size, &phys_dev->kmod.dev->props, indirect ? NULL : dim);
+
+      unsigned wls_total_size = pan_calc_total_wls_size(
+         tlsinfo.wls.size, tlsinfo.wls.instances, core_id_range);""", """      /* Get the existing hardware cap without multiplying dispatch dims. */
+      unsigned cap = pan_calc_wls_instances(
+         &cs->cs.local_size, &phys_dev->kmod.dev->props, NULL);
+      tlsinfo.wls.instances = indirect ? cap :
+         mt6985_wls_instances(dim->x, dim->y, dim->z, cap);
+
+      uint32_t wls_total_size;
+      if (!mt6985_wls_span(tlsinfo.wls.size, tlsinfo.wls.instances,
+                           core_id_range, &wls_total_size)) {
+         vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+         return 0;
+      }""")
+    return s
+
+def precomp_bounds(s):
+    s = once(s, "   assert(shader);", """   if (!shader) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }
+   if (data_size > UINT32_MAX - BIFROST_PRECOMPILED_KERNEL_SYSVALS_SIZE) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+      return;
+   }""")
+    s = once(s, "   assert(push_uniforms.gpu);", """   if (!push_uniforms.gpu || !push_uniforms.cpu) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }""")
+    return once(s, "   assert(tsd);", """   if (!tsd)
+      return; /* cmd_dispatch_prepare_tls already marks recording failure. */""")
+
+def descriptor_bounds(s):
+    s = once(s, '#include "panvk_device.h"', '#include "panvk_device.h"\n#include "mt6985_memory_policy.h"')
+    # Calculate before creating the host object, so invalid requests cannot
+    # leave a partially initialized pool to destroy.
+    begin = s.index("   uint32_t desc_count = 0;", s.index("panvk_per_arch(CreateDescriptorPool)("))
+    end = s.index("   /* initialize to all ones", begin)
+    block = s[begin:end]
+    block = once(block, "uint32_t desc_count = 0;", "uint64_t desc_count = 0;")
+    block = once(block, """         desc_count += panvk_get_desc_stride(&layout) *
+                       pCreateInfo->pPoolSizes[i].descriptorCount;""", """         if (!mt6985_desc_add(&desc_count, panvk_get_desc_stride(&layout),
+                              pCreateInfo->pPoolSizes[i].descriptorCount,
+                              PANVK_DESCRIPTOR_SIZE))
+            return panvk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);""")
+    block += """   if (desc_count && !mt6985_desc_add(&desc_count, 1, pCreateInfo->maxSets,
+                                     PANVK_DESCRIPTOR_SIZE))
+      return panvk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+
+"""
+    s = s[:begin] + s[end:]
+    i = s.index("   VK_MULTIALLOC(ma);", s.index("panvk_per_arch(CreateDescriptorPool)("))
+    s = s[:i] + block + s[i:]
+    s = once(s, """      /* adjust desc_count to account for 1 dummy sampler per descriptor set */
+      desc_count += pool->max_sets;
+
+      uint64_t pool_size = desc_count * PANVK_DESCRIPTOR_SIZE;""", """      /* Dummy sampler slots included in the checked count above. */
+      uint64_t pool_size = desc_count * PANVK_DESCRIPTOR_SIZE;""")
+    return s
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -318,6 +415,11 @@ def apply(root):
         changes[vk / f"csf/panvk_vX_cmd_{f}.c"] = lambda s: once(s, TSD_COPY_OLD, TSD_COPY_NEW)
     # Calculate every change before writing any file; fail on source drift.
     updates = {p: fn(p.read_text()) for p, fn in changes.items()}
+    for p, fn in ((vk / "panvk_mempool.c", mempool_bounds),
+                  (vk / "csf/panvk_vX_cmd_dispatch.c", compute_bounds),
+                  (vk / "csf/panvk_vX_cmd_precomp.c", precomp_bounds),
+                  (vk / "panvk_vX_descriptor_set.c", descriptor_bounds)):
+        updates[p] = fn(updates[p] if p in updates else p.read_text())
     for p, content in updates.items():
         p.write_text(content)
     (vk / "mt6985_memory_policy.h").write_bytes(
