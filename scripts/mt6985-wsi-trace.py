@@ -57,23 +57,41 @@ FD_ANCHOR = "      fds[i] = raw->data[fd_index];"
 FD_FIX = r'''      if (planes == 1 && i == 0) {
          off_t original_size = lseek(raw->data[fd_index], 0, SEEK_END);
          if (original_size < 0 && raw->numFds > 1) {
+            /* Mapper allocation may describe the unpadded image payload.
+             * Accept only an unambiguous exact or page-rounded candidate.
+             * Preserve stride, offsets and modifier; never truncate a fd. */
+            long page = sysconf(_SC_PAGESIZE);
+            uint64_t rounded = allocation;
+            if (page > 0 && allocation <= UINT64_MAX - ((uint64_t)page - 1))
+               rounded = ((allocation + (uint64_t)page - 1) /
+                          (uint64_t)page) * (uint64_t)page;
             int candidate = -1;
             unsigned matches = 0;
+            static unsigned mt6985_fd_count;
+            unsigned n = __atomic_add_fetch(&mt6985_fd_count, 1, __ATOMIC_RELAXED);
+            bool trace = n <= 8 || (n & (n - 1)) == 0;
             for (int j = 0; j < raw->numFds; j++) {
                off_t size = lseek(raw->data[j], 0, SEEK_END);
-               if (size > 0 && (uint64_t)size == allocation) {
+               if (trace)
+                  mesa_logi("[MT6985-V10] fd candidate index=%d size=%lld allocation=%llu rounded=%llu page=%ld count=%u",
+                            j, (long long)size, (unsigned long long)allocation,
+                            (unsigned long long)rounded, page, n);
+               if (size > 0 && ((uint64_t)size == allocation ||
+                                (uint64_t)size == rounded)) {
                   candidate = j;
                   matches++;
                }
             }
-            static unsigned mt6985_fd_count;
-            unsigned n = __atomic_add_fetch(&mt6985_fd_count, 1, __ATOMIC_RELAXED);
-            if (n <= 8 || (n & (n - 1)) == 0)
-               mesa_logi("[MT6985-WSI] native-fd original_size=%lld allocation=%llu matches=%u selected=%d",
+            if (trace)
+               mesa_logi("[MT6985-WSI] native-fd original_size=%lld allocation=%llu matches=%u selected=%d build=V10",
                          (long long)original_size, (unsigned long long)allocation,
                          matches, matches == 1 ? candidate : fd_index);
             if (matches == 1)
                fd_index = candidate;
+            else {
+               rc = -EINVAL;
+               break;
+            }
          }
       }
       fds[i] = raw->data[fd_index];'''
@@ -140,7 +158,7 @@ RELEASE_END = "\n#if ANDROID_API_LEVEL >= 26"
 RELEASE_INIT = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_SUBMIT = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_EXPORT = "   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                   &get_fd, pNativeFenceFd);"
-RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V9\",\n                stage, (int)result, n);\n}\n\n"
+RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V10\",\n                stage, (int)result, n);\n}\n\n"
 RELEASE_INIT_FIX = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS) {\n      static unsigned init_errors;\n      mt6985_release_trace(\"init\", result, &init_errors);\n      return result;\n   }"
 RELEASE_SUBMIT_FIX = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS) {\n      static unsigned submit_errors;\n      mt6985_release_trace(device->copy_sync_payloads ? \"copy\" : \"submit\",\n                           result, &submit_errors);\n      return result;\n   }"
 RELEASE_EXPORT_FIX = "   int exported_fd = -1;\n   result = device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                     &get_fd, &exported_fd);\n   if (result == VK_SUCCESS) {\n      *pNativeFenceFd = exported_fd;\n      return VK_SUCCESS;\n   }\n\n   static unsigned export_errors;\n   mt6985_release_trace(\"export\", result, &export_errors);\n   /* GetSemaphoreFd may have exported an fd before failing to reset the\n    * private semaphore. Do not hand an fd from a failed operation to Android. */\n   if (exported_fd >= 0)\n      close(exported_fd);\n\n   /* Only recover the observed UNKNOWN error after a real, successful\n    * QueueSubmit2. Never claim completion after a failed submit or copy.\n    * AOSP allows -1 when the queue is idle and the waits are complete.\n    * https://source.android.com/docs/core/graphics/implement-vulkan */\n   if (result != VK_ERROR_UNKNOWN || device->copy_sync_payloads != NULL)\n      return result;\n\n   result = device->dispatch_table.QueueWaitIdle(_queue);\n   static unsigned idle_results;\n   mt6985_release_trace(\"wait-idle\", result, &idle_results);\n   if (result != VK_SUCCESS)\n      return result;\n\n   /* The queue no longer references this private semaphore; replace it\n    * rather than reusing a possibly still-signaled payload. */\n   device->dispatch_table.DestroySemaphore(vk_device_to_handle(device),\n                                           queue->anb_semaphore, NULL);\n   queue->anb_semaphore = VK_NULL_HANDLE;\n   *pNativeFenceFd = -1;\n   return VK_SUCCESS;"
@@ -339,6 +357,12 @@ def test_patch(path):
         raise AssertionError("Double application not rejected")
     assert fix_anb_import(ANB_ANCHOR).count("ANB import selected") == 1
     assert fix_native_fd(FD_ANCHOR).count("native-fd original_size") == 1
+    fd_fixture = fix_native_fd(FD_ANCHOR)
+    assert "sysconf(_SC_PAGESIZE)" in fd_fixture
+    assert "size == rounded" in fd_fixture
+    assert "if (matches == 1)" in fd_fixture
+    assert "rc = -EINVAL;" in fd_fixture
+    assert "[MT6985-V10] fd candidate" in fd_fixture
     test_release()
     test_kbase_copy()
     test_sync_release()
@@ -360,7 +384,7 @@ if __name__ == "__main__":
         print(f"Instrumented {target}: four bounded failure traces")
         mapper = a.mesa / "src/util/u_gralloc/u_gralloc_fallback.c"
         mapper.write_text(fix_native_fd(mapper.read_text()))
-        print("MT6985: native single-plane fd selection guarded by allocation size")
+        print("MT6985 V10: native single-plane fd selection by exact or page-rounded allocation")
         runtime = a.mesa / "src/vulkan/runtime/vk_android.c"
         runtime.write_text(fix_ahb_usage(fix_gralloc_usage(fix_sync_release(fix_release(fix_anb_import(runtime.read_text()))))))
         print("MT6985 V9: modern AHB image-format usage query")
