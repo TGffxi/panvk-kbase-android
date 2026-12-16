@@ -196,3 +196,38 @@ Seventh block source gate 49920165804 passed (host C UBSan and generated Mesa so
 ### V14 candidate 1 hardware regression (2026-12-16)
 
 User observed logo/menu, then black after New Game; no video. MT6985-V14.txt (42860 physical lines) confirms V14 startup marker (4400, 6415), unique ANB fd 1 (6533–6584), sync-submit/idle success through count 4096 (24230–24231), frame 6972 at 23:36:12.703 (36195), 60.0 presented FPS at 23:35:00 (20467). No fatal CSF 0xc1, DEVICE_LOST, texture allocation failures, invalid CS VA/prerast/BC range, MEM_SYNC errors or native fatal signal in captured run. Scudo population warnings at 10902 and 11016 are not native aborts. The 184 MiB TLS generation from V13 is not reproduced: V14 only logs 256-byte stride, 12058624 bytes at 14634. Therefore this run does not demonstrate resolution of the original gameplay fault. AV1 decoder created at 12600 and 15460, outputs 1920x1080 byte buffers; first decoder stop statistics at 15238: Qin=18 over 25173ms, vs V13 16313: Qin=303 over 5007ms; V13 also has the same buffer ownership warnings and Render=0/Drop counters (byte-buffer output), so neither proves codec malfunction. Compare logs' 58 launcher env entries: only DM_VK_DRIVER differs. However prewarm skip time differs, V13 2.6s/15 keys vs V14 31.9s/236 keys (V14 11149). Not a controlled identical workload. Last BO sample V14 33027: native=333/708501504 bytes, dma=1758/1124532224 bytes, allocs=7211 frees=5120; VA bytes not RSS. Do not blindly change WSI, reapply V11, or claim crash solved. Existing intermediate V13.1 candidate f20466f (run 49913343346 artifact 17053655122) isolates BC binding fix from all V14 changes; hardware status not established here. Recommend a single same-settings V13.1 comparison, matching prewarm skip timing as closely as practical and observing intro, screenshot if black, and transition. If visible, isolate V14 runtime blocks on this known-visible baseline; if black, investigate V13.1 BC binding/video upload interaction or Cherry timing first. No additional runtime changes on this evidence alone.
+
+### V14.1 BC storage control and split decoder evidence
+
+Private captures, Cherry Native 1.1.3 (349). Compare MediaCodec sessions separately.
+Run python3 scripts/mt6985-codec.py on threadtime logs locally. Only numeric summaries
+are needed. The input index lines are sampled, never a count of decoded frames.
+
+| Driver | Session 0 DQout sum | Session 1 stats windows | Session 1 DQout sum |
+|---|---:|---:|---:|
+| V12 | 283 | 36 | 9253 |
+| V13 | 440 | 37 | 9253 |
+| V13.1 | 803 | 0 | unknown |
+| V14 | 13 | 0 | unknown |
+
+In both black runs the second session starts and logs inputs at PTS 0, 17000000,
+33000000. No later stats for it in the capture despite ongoing presentation.
+The normal throughput of session 0 cannot establish intro throughput. Session IDs
+are local to each capture. Neither missing telemetry nor presentation proves pixel content.
+
+Patch 150 binds both the shadow and decoded mirror at memoryOffset + bc_decoded_offset.
+Keep the corrected V13.1 range check. The graphics path reads the upload source in
+a fragment pass. Patches 151 and 180 add a second, lossy compression step for
+eligible RGBA8 shadows. A property lookup alone does not establish AFRC selection.
+V14.1 forces CU zero in the shared shadow creation helper for layout estimation and
+creation. Ordinary optimal tiling remains available. This may increase memory use.
+The sampled layout counter records eligible calls, including estimates. The checked
+counter records successful bounds checks before actual binding. Neither proves
+successful GPU execution. No changes to WSI, atomics, queues, decoder or kernel.
+If no eligible calls appear, do not attribute any change to disabling AFRC.
+Compare session 1 progress, visible intro and transition before evaluating 0xc1.
+The new array fixture uses synthetic padded offsets, not GPU readback.
+
+Android ARM64 build 49926930203 succeeded for 7643ffdd804aa96bdbbfc0e63a32d1aa5191eeb5.
+Outer artifact 17059606497 SHA256 f4af08448816a41419ab13d00cb3f70f041495321195cc5783c0bee2f367327e.
+The workflow filename retains V14. Select V14.1 BC control in loader metadata.

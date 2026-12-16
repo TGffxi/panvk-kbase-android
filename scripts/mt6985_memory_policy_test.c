@@ -3,8 +3,41 @@
 #include "mt6985_geometry_policy.h"
 #include <assert.h>
 #include <stdio.h>
+/* Synthetic linear BC3 array. Three mip levels per layer, explicit padding.
+ * Exercise both parent-relative and separately based shadow coordinates. */
+static void test_bc_array_binding(void)
+{
+   const uint64_t bind = 12288, base = 0x100000, pitch = 768;
+   const uint64_t mip[] = {0, 512, 704};
+   const uint64_t row[] = {128, 64, 32};
+   const unsigned rows[] = {4, 3, 2};
+   for (unsigned layers = 1; layers <= 32; layers++) {
+      const uint64_t raw = pitch * layers;
+      const uint64_t start = (raw + 4095) & ~4095ULL;
+      for (unsigned gfx = 0; gfx < 2; gfx++) {
+         uint64_t total;
+         assert(mt6985_bc_binding_extent(0, raw, gfx ? start : 0,
+                                         gfx ? 0 : start, 4096 * layers, &total));
+         assert(total == start + 4096 * layers);
+         assert(mt6985_bound_range(base, bind + total, bind, total));
+         assert(!mt6985_bound_range(base, bind + total - 1, bind, total));
+         for (unsigned z = 0; z < layers; z++) {
+            for (unsigned m = 0; m < 3; m++) {
+               uint64_t addr, left;
+               assert(mt6985_bc_plane_address(base + bind, 0, mip[m], raw,
+                       z, pitch, rows[m] - 1, row[m], row[m]/16 - 1, 16,
+                       &addr, &left));
+               assert(addr + 16 == base + bind + z*pitch + mip[m] + rows[m]*row[m]);
+               assert(left >= 16 && addr + left == base + bind + raw);
+            }
+         }
+      }
+   }
+}
+
 int main(void)
 {
+   test_bc_array_binding();
    uint32_t stride = 0;
    uint64_t span = 0;
    assert(!mt6985_tls_layout(0, 1024, 11, &stride, &span));
