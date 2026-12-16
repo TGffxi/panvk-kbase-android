@@ -205,6 +205,23 @@ int main(void)
          for (uint32_t slots=1;slots<=128;slots++)
             assert(mt6985_tls_generation_span(w,(uint64_t)w*slots,a,&generation_span) &&
                    generation_span==(uint64_t)a*slots);
+   uint64_t retained=0;
+   assert(mt6985_cache_keep_bytes(&retained,64ull*1024*1024,MT6985_BIG_CACHE_BUDGET));
+   assert(mt6985_cache_keep_bytes(&retained,64ull*1024*1024,MT6985_BIG_CACHE_BUDGET));
+   assert(!mt6985_cache_keep_bytes(&retained,1,MT6985_BIG_CACHE_BUDGET));
+   assert(retained==MT6985_BIG_CACHE_BUDGET);
+   assert(!mt6985_cache_keep_bytes(&retained,UINT64_MAX,MT6985_BIG_CACHE_BUDGET));
+   assert(mt6985_pool_better_fit(4096,8192,16384));
+   assert(!mt6985_pool_better_fit(4096,2048,16384));
+   assert(!mt6985_pool_better_fit(4096,32768,16384));
+   for (uint64_t budget=1;budget<=128;++budget)
+      for (uint64_t used=0;used<=budget;++used)
+         for (uint64_t bytes=1;bytes<=128;++bytes) {
+            uint64_t kept=used;
+            bool fits=bytes<=budget-used;
+            assert(mt6985_cache_keep_bytes(&kept,bytes,budget)==fits);
+            assert(kept==(fits?used+bytes:used));
+         }
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

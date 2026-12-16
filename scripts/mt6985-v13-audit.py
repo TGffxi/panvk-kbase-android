@@ -169,6 +169,10 @@ def validate(root, full):
               ["if (!panvk_priv_mem_check_alloc(dev->gpu_prerast_arena))"])
         if draw.count("if (!panvk_priv_mem_check_alloc(dev->gpu_prerast_arena))") < 2:
             raise ValueError("prerast arena checks incomplete")
+        check(root, vk + "panvk_mempool.c",
+              ["mt6985_pool_better_fit(bo_sz, bytes, best)", "pool->transient_offset = 0;"])
+        if "mt6985_cache_keep_bytes(&retained, bytes," not in reset or "MT6985_BIG_CACHE_BUDGET" not in reset:
+            raise ValueError("V14 free WLS byte budget missing")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

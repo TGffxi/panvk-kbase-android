@@ -316,4 +316,20 @@ mt6985_tls_generation_span(uint32_t wanted, uint64_t requested,
    *span = slots * actual;
    return true;
 }
+/* Only free WLS slabs after a complete command-pool reset. Conservative
+ * experimental ceiling per command pool, not a physical RAM budget. */
+#define MT6985_BIG_CACHE_BUDGET (128ull * 1024 * 1024)
+static inline bool
+mt6985_cache_keep_bytes(uint64_t *retained, uint64_t bytes, uint64_t budget)
+{
+   if (!bytes || *retained > budget || bytes > budget - *retained)
+      return false;
+   *retained += bytes;
+   return true;
+}
+static inline bool
+mt6985_pool_better_fit(uint64_t need, uint64_t candidate, uint64_t best)
+{
+   return candidate >= need && candidate < best;
+}
 #endif

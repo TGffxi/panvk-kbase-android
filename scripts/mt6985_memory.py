@@ -220,6 +220,19 @@ POOL_RESET_NEW = """   VK_FROM_HANDLE(panvk_cmd_pool, pool, commandPool);
             --after;
          }
       }
+      /* Counts alone cannot bound the byte cost of cached WLS slabs.
+       * Keep free large slabs within a byte budget. All live
+       * command buffer BOs remain on their recording-owned lists. */
+      uint64_t retained = 0;
+      list_for_each_entry_safe(struct panvk_priv_bo, bo,
+                               &pool->tls_big_bo_pool.free_bos, node) {
+         uint64_t bytes = pan_kmod_bo_size(bo->bo);
+         if (!mt6985_cache_keep_bytes(&retained, bytes,
+                                      MT6985_BIG_CACHE_BUDGET)) {
+            list_del(&bo->node);
+            panvk_priv_bo_unref(bo);
+         }
+      }
       mt6985_pool_next_reset(&pool->mt6985_history);
    }
    return result;"""
@@ -889,6 +902,37 @@ def v14_fault_snapshot(s):
     return function(s, "kbase_log_subqueue_state", edit)
 
 
+
+def v14_pool_reuse(s):
+    s = function(s, "panvk_pool_alloc_backing", lambda b: once(b, """         list_for_each_entry_safe(struct panvk_priv_bo, pooled_bo,
+                                  &pool->big_bo_pool->free_bos, node) {
+            const size_t picked_bo_sz = pan_kmod_bo_size(pooled_bo->bo);
+            /* check if we have any sufficient match */
+            if (picked_bo_sz >= bo_sz) {
+               bo = pooled_bo;
+               list_del(&bo->node);
+               break;
+            }
+         }""", """         /* Best fit avoids pinning a very large WLS slab to a small
+          * request while an adequate smaller cached slab is available. */
+         uint64_t best = UINT64_MAX;
+         list_for_each_entry(struct panvk_priv_bo, pooled_bo,
+                             &pool->big_bo_pool->free_bos, node) {
+            uint64_t bytes = pan_kmod_bo_size(pooled_bo->bo);
+            if (mt6985_pool_better_fit(bo_sz, bytes, best)) {
+               bo = pooled_bo;
+               best = bytes;
+               if (best == bo_sz)
+                  break;
+            }
+         }
+         if (bo)
+            list_del(&bo->node);"""))
+    return function(s, "panvk_pool_reset", lambda b: once(b,
+        "   pool->transient_bo = NULL;",
+        "   pool->transient_bo = NULL;\n   pool->transient_offset = 0;"))
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -916,6 +960,7 @@ def apply(root):
                   (root / "src/panfrost/libpan/draw_helper.cl", geometry_kernel),
                   (vk / "csf/panvk_vX_cmd_draw.c", geometry_draw),
                   (vk / "panvk_mempool.c", mempool_bounds),
+                  (vk / "panvk_mempool.c", v14_pool_reuse),
                   (vk / "csf/panvk_vX_cmd_dispatch.c", compute_bounds),
                   (vk / "csf/panvk_vX_cmd_precomp.c", precomp_bounds),
                   (vk / "panvk_vX_descriptor_set.c", descriptor_bounds)):
