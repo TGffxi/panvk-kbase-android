@@ -159,6 +159,16 @@ def validate(root, full):
                        "CS entry padding exceeds ring"):
             if marker not in queue:
                 raise ValueError("missing ring guard: " + marker)
+        cb = check(root, vk + "csf/panvk_vX_cmd_buffer.c",
+              ["mt6985_tls_generation_span(wanted, size, dev->tls.stride,",
+               "mt6985_bound_range(cur->addr.dev, pan_kmod_bo_size(cur->bo)",
+               "MT6985 V14 TLS generation: stride=%u bytes=%llu VA="])
+        if "raw CS_FAULT=0x%08x INFO=" not in queue or "extract-next2" not in queue:
+            raise ValueError("V14 bounded fault snapshot missing")
+        draw = check(root, vk + "csf/panvk_vX_cmd_draw.c",
+              ["if (!panvk_priv_mem_check_alloc(dev->gpu_prerast_arena))"])
+        if draw.count("if (!panvk_priv_mem_check_alloc(dev->gpu_prerast_arena))") < 2:
+            raise ValueError("prerast arena checks incomplete")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

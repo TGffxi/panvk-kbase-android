@@ -302,4 +302,18 @@ mt6985_bc_binding_extent(uint64_t raw_first, uint64_t raw_bytes,
    *total = decoded_end;
    return true;
 }
+/* A full TLS generation's layout scales with its actual encoded stride. */
+static inline bool
+mt6985_tls_generation_span(uint32_t wanted, uint64_t requested,
+                           uint32_t actual, uint64_t *span)
+{
+   if (!wanted || !requested || requested % wanted || actual < wanted ||
+       (wanted & (wanted - 1)) || (actual & (actual - 1)))
+      return false;
+   uint64_t slots = requested / wanted;
+   if (slots > UINT64_MAX / actual)
+      return false;
+   *span = slots * actual;
+   return true;
+}
 #endif

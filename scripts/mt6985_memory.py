@@ -79,8 +79,10 @@ TLS_GET = """get_device_tls(struct panvk_cmd_buffer *cmdbuf, uint64_t size,
          cur = bo;
          /* Other recordings own refs independently of this device ref. */
          panvk_priv_bo_unref(old);
-         mesa_logi("MT6985 V13 TLS generation: stride=%u bytes=%llu",
-                   wanted, (unsigned long long)size);
+         mesa_logi("MT6985 V14 TLS generation: stride=%u bytes=%llu VA=0x%llx BO=%llu",
+                   wanted, (unsigned long long)size,
+                   (unsigned long long)bo->addr.dev,
+                   (unsigned long long)pan_kmod_bo_size(bo->bo));
       } else if (grow) {
          cur = NULL; /* Keep old device ref, but it is too small for this job. */
       } else {
@@ -89,9 +91,19 @@ TLS_GET = """get_device_tls(struct panvk_cmd_buffer *cmdbuf, uint64_t size,
    }
 
    if (cur) {
-      cmdbuf->mt6985_tls_bo = panvk_priv_bo_ref(cur);
-      addr = cur->addr.dev;
-      *actual_stride = dev->tls.stride;
+      /* Check the actual generation's stride, not just this recording's
+       * requested minimum. Every per-job TSD uses the generation stride. */
+      uint64_t actual_span;
+      if (!mt6985_tls_generation_span(wanted, size, dev->tls.stride,
+                                       &actual_span) ||
+          !mt6985_bound_range(cur->addr.dev, pan_kmod_bo_size(cur->bo),
+                               0, actual_span)) {
+         mesa_loge("MT6985 V14: invalid TLS generation extent");
+      } else {
+         cmdbuf->mt6985_tls_bo = panvk_priv_bo_ref(cur);
+         addr = cur->addr.dev;
+         *actual_stride = dev->tls.stride;
+      }
    }
    simple_mtx_unlock(&dev->tls.lock);
 
@@ -482,6 +494,21 @@ def geometry_draw(s):
    struct pan_ptr cd =""")
     s = once(s, "   if (!cd.gpu || (!indirect && !direct.gpu)) {",
              "   if (!cd.gpu || !cd.cpu || (!indirect && (!direct.gpu || !direct.cpu))) {")
+    # panvk_priv_mem_dev_addr dereferences backing; validate allocation first.
+    s = once(s, """   uint64_t arena = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+   if (!arena) {""", """   if (!panvk_priv_mem_check_alloc(dev->gpu_prerast_arena)) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return true;
+   }
+   uint64_t arena = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+   if (!arena) {""")
+    s = once(s, """   const uint64_t arena = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+   if (!arena || !gpu_prerast_max_verts(cmdbuf)) {""", """   if (!panvk_priv_mem_check_alloc(dev->gpu_prerast_arena)) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }
+   const uint64_t arena = panvk_priv_mem_dev_addr(dev->gpu_prerast_arena);
+   if (!arena || !gpu_prerast_max_verts(cmdbuf)) {""")
     return s
 
 
@@ -838,6 +865,30 @@ def queue_ring_bounds(s):
     return function(s, "kbase_subqueue_emit_job", emit)
 
 
+
+def v14_fault_snapshot(s):
+    def edit(b):
+        return once(b, """   kbase_log_ring_line(subq, subqueue, "extract", extract);""", """   /* The kernel notification can have zero sideband and cell->error=0.
+    * Sample the already mapped CS output fault fields even in that case.
+    * These are raw register values, not necessarily a valid fault VA. */
+   uint32_t cs_fault = *(volatile uint32_t *)(output_page + 0x80);
+   uint32_t cs_fault_lo = *(volatile uint32_t *)(output_page + 0x88);
+   uint32_t cs_fault_hi = *(volatile uint32_t *)(output_page + 0x8c);
+   mesa_loge("MT6985 V14: subqueue %u raw CS_FAULT=0x%08x INFO=0x%08x%08x",
+             subqueue, cs_fault, cs_fault_hi, cs_fault_lo);
+   /* Capture surrounding cache lines, not merely the last emitted CALL.
+    * Limit to four lines; ring_qword wraps safely within the ring. */
+   uint64_t line = extract & ~(uint64_t)63;
+   if (line >= 64)
+      kbase_log_ring_line(subq, subqueue, "extract-prev", line - 64);
+   kbase_log_ring_line(subq, subqueue, "extract", extract);
+   if (line <= UINT64_MAX - 128) {
+      kbase_log_ring_line(subq, subqueue, "extract-next", line + 64);
+      kbase_log_ring_line(subq, subqueue, "extract-next2", line + 128);
+   }""")
+    return function(s, "kbase_log_subqueue_state", edit)
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -857,6 +908,7 @@ def apply(root):
                   (root / "src/panfrost/lib/kmod/pan_kmod.c", sync_failure_common),
                   (vk / "csf/panvk_vX_gpu_queue.c", sync_failure_queue),
                   (vk / "csf/panvk_vX_gpu_queue.c", queue_ring_bounds),
+                  (vk / "csf/panvk_vX_gpu_queue.c", v14_fault_snapshot),
                   (root / "src/panfrost/lib/kmod/pan_kmod.c", cache_sync_common),
                   (root / "src/panfrost/lib/kmod/pan_kmod_backend.h", cache_sync_cleanup),
                   (vk / "panvk_image.c", bc_bind_bounds),

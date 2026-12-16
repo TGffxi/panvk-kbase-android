@@ -192,6 +192,19 @@ int main(void)
          assert(mt6985_bc_binding_extent(0,raw,0,raw,shadow,&bc_binding_total));
          assert(bc_binding_total==raw+shadow);
       }
+   uint64_t generation_span;
+   assert(mt6985_tls_generation_span(256,12058624,4096,&generation_span));
+   assert(generation_span==192937984);
+   assert(mt6985_tls_generation_span(1024,48234496,4096,&generation_span));
+   assert(generation_span==192937984);
+   assert(!mt6985_tls_generation_span(4096,192937984,1024,&generation_span));
+   assert(!mt6985_tls_generation_span(16,17,32,&generation_span));
+   assert(!mt6985_tls_generation_span(1,UINT64_MAX,2,&generation_span));
+   for (uint32_t w=16;w<=4096;w*=2)
+      for (uint32_t a=w;a<=4096;a*=2)
+         for (uint32_t slots=1;slots<=128;slots++)
+            assert(mt6985_tls_generation_span(w,(uint64_t)w*slots,a,&generation_span) &&
+                   generation_span==(uint64_t)a*slots);
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }
