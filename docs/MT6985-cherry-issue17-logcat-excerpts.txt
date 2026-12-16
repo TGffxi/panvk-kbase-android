@@ -1,0 +1,48 @@
+Redmi K60 Ultra / MT6985 / Cherry Native issue #17
+2026-12-16. Selected hardware logcat excerpts, not a continuous full capture. These are experimental V9/V10/V12 driver runs, not a fresh stock RC3 capture. Unrelated system and application lines excluded.
+
+=== V9: first recorded swapchain failure in this run ===
+Source: MT6985-V9.txt; selected lines from original logcat, unrelated entries omitted.
+12-16 11:41:42.347 23742 27308 I MESA    : [MT6985-V9] AHB usage query format=37 ahb_format=1 usage=0x222 vk_usage=0x12 count=1
+12-16 11:41:42.350 23742 27308 I MESA    : [P0A-V19-FULLPLANE] init backend=hidl-mapper4 name=mediatek how=SPHAL mapper=0x782ce11060
+12-16 11:41:42.350 23742 27308 I MESA    : [MT6985-WSI] native-fd original_size=-1 allocation=13364736 matches=0 selected=0
+12-16 11:41:42.350 23742 27308 I MESA    : [P0A-V19-FULLPLANE] plane=0 fd_index=0 offset=0 stride=4928 total=13364736 sample_bits=32 samples=1220x2712 sub=1x1
+12-16 11:41:42.350 23742 27308 I MESA    : [P0A-V19-FULLPLANE] metadata layer_rc=0 layers=1 fourcc_rc=0 fourcc=0x34324241 modifier_rc=0 modifier=0x0000000000000000 alloc_rc=0 alloc=13364736 planes_rc=0 free_rc=0
+12-16 11:41:42.350 23742 27308 I MESA    : [P0A-V19-FULLPLANE] accepted fourcc=0x34324241 modifier=0x0000000000000000 planes=1
+12-16 11:41:42.350 23742 27308 I MESA    : [MT6985-WSI] native-fd original_size=-1 allocation=13364736 matches=0 selected=0
+12-16 11:41:42.350 23742 27308 I MESA    : [P0A-V19-FULLPLANE] plane=0 fd_index=0 offset=0 stride=4928 total=13364736 sample_bits=32 samples=1220x2712 sub=1x1
+12-16 11:41:42.350 23742 27308 I MESA    : [P0A-V19-FULLPLANE] metadata layer_rc=0 layers=1 fourcc_rc=0 fourcc=0x34324241 modifier_rc=0 modifier=0x0000000000000000 alloc_rc=0 alloc=13364736 planes_rc=0 free_rc=0
+12-16 11:41:42.350 23742 27308 I MESA    : [P0A-V19-FULLPLANE] accepted fourcc=0x34324241 modifier=0x0000000000000000 planes=1
+12-16 11:41:42.350 23742 27308 D vulkan  : vkCreateImage w/ native buffer failed: 3294895293
+12-16 11:41:42.350 23742 27283 W nxnative: [dm] [RED] vk: vkCreateSwapchainKHR 1220x2712 format 37: -1000072003
+
+=== V10: corrected descriptor selection and successful import ===
+Source: MT6985-V10.txt; selected lines from original logcat, unrelated entries omitted.
+12-16 11:52:32.054 26988 29726 I MESA    : [P0A-V19-FULLPLANE] init backend=hidl-mapper4 name=mediatek how=SPHAL mapper=0x782ce122f0
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-V10] fd candidate index=0 size=-1 allocation=13364736 rounded=13365248 page=4096 count=1
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-V10] fd candidate index=1 size=13365248 allocation=13364736 rounded=13365248 page=4096 count=1
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-V10] fd candidate index=2 size=4472 allocation=13364736 rounded=13365248 page=4096 count=1
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-WSI] native-fd original_size=-1 allocation=13364736 matches=1 selected=1 build=V10
+12-16 11:52:32.054 26988 29726 I MESA    : [P0A-V19-FULLPLANE] plane=0 fd_index=1 offset=0 stride=4928 total=13364736 sample_bits=32 samples=1220x2712 sub=1x1
+12-16 11:52:32.054 26988 29726 I MESA    : [P0A-V19-FULLPLANE] metadata layer_rc=0 layers=1 fourcc_rc=0 fourcc=0x34324241 modifier_rc=0 modifier=0x0000000000000000 alloc_rc=0 alloc=13364736 planes_rc=0 free_rc=0
+12-16 11:52:32.054 26988 29726 I MESA    : [P0A-V19-FULLPLANE] accepted fourcc=0x34324241 modifier=0x0000000000000000 planes=1
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-V10] fd candidate index=0 size=-1 allocation=13364736 rounded=13365248 page=4096 count=2
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-V10] fd candidate index=1 size=13365248 allocation=13364736 rounded=13365248 page=4096 count=2
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-V10] fd candidate index=2 size=4472 allocation=13364736 rounded=13365248 page=4096 count=2
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-WSI] native-fd original_size=-1 allocation=13364736 matches=1 selected=1 build=V10
+12-16 11:52:32.054 26988 29726 I MESA    : [P0A-V19-FULLPLANE] plane=0 fd_index=1 offset=0 stride=4928 total=13364736 sample_bits=32 samples=1220x2712 sub=1x1
+12-16 11:52:32.054 26988 29726 I MESA    : [P0A-V19-FULLPLANE] metadata layer_rc=0 layers=1 fourcc_rc=0 fourcc=0x34324241 modifier_rc=0 modifier=0x0000000000000000 alloc_rc=0 alloc=13364736 planes_rc=0 free_rc=0
+12-16 11:52:32.054 26988 29726 I MESA    : [P0A-V19-FULLPLANE] accepted fourcc=0x34324241 modifier=0x0000000000000000 planes=1
+12-16 11:52:32.054 26988 29726 I MESA    : [MT6985-WSI] ANB import selected=1 count=1
+12-16 11:52:32.054 26988 29726 I MESA    : kbase_kmod_bo_alloc_dmabuf: succeeded for 214, bo_size=13365248, handle=31
+12-16 11:52:32.054 26988 29726 I MESA    : kbase: import flags=0x4040f -> va=0x41000 pages=3263 outflags=0x4540f
+12-16 11:52:32.056 26988 29726 I MESA    : [MT6985-V10] fd candidate index=0 size=-1 allocation=13364736 rounded=13365248 page=4096 count=3
+12-16 11:52:32.056 26988 29726 I MESA    : [MT6985-V10] fd candidate index=1 size=13365248 allocation=13364736 rounded=13365248 page=4096 count=3
+12-16 11:52:32.056 26988 29726 I MESA    : [MT6985-V10] fd candidate index=2 size=4472 allocation=13364736 rounded=13365248 page=4096 count=3
+12-16 11:52:32.056 26988 29726 I MESA    : [MT6985-WSI] native-fd original_size=-1 allocation=13364736 matches=1 selected=1 build=V10
+
+=== V12: remaining GPU fault ===
+Source: MT6985-V12.txt; selected lines from original logcat, unrelated entries omitted.
+12-16 12:49:19.470 16425 17149 E MESA    : kbase: CSF group 0 fatal error: status 0x250002c1 (exception 0xc1), sideband 0x0000000000000000
+12-16 12:49:19.470 16425 17149 E MESA    : kbase: CSF group 1 fatal error: status 0x250002c1 (exception 0xc1), sideband 0x0000000000000000
+12-16 12:49:19.470 16425 17149 E MESA    : kbase: CSF group 2 fatal error: status 0x250002c1 (exception 0xc1), sideband 0x0000000000000000
