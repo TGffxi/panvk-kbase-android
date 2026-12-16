@@ -110,6 +110,15 @@ def validate(root, full):
         if (root / (vk + "mt6985_geometry_policy.h")).read_bytes() != (
                 root / "src/panfrost/libpan/mt6985_geometry_policy.h").read_bytes():
             raise ValueError("CPU and OpenCL geometry policy differ")
+        bc = check(root, vk + "panvk_vX_cmd_meta.c",
+              ["mt6985_bc_axis(offset.x", "mt6985_bc_span(src->row_B",
+               "mt6985_bc_span(ss->tiled_or_linear.row_stride_B",
+               "mt6985_bc_span(ds->tiled_or_linear.row_stride_B",
+               "mt6985_bc_pitch(row_px, col_px, blk_B",
+               "src_span - 1 > UINT64_MAX - src"],
+              ["const uint32_t row_B = DIV_ROUND_UP(row_px, 4) * blk_B;"])
+        if bc.count("mt6985_bc_axis(offset.x") != 2:
+            raise ValueError("BC bounds must cover compute and graphics decoders")
         desc = check(root, vk + "panvk_vX_descriptor_set.c",
               ["mt6985_desc_add(&desc_count", "uint64_t desc_count = 0;"])
         start = desc.index("panvk_per_arch(CreateDescriptorPool)(")

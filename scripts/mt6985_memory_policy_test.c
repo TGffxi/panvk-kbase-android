@@ -87,6 +87,28 @@ int main(void)
          }
          assert(loops==(end+step-1)/step);
       }
+   uint64_t row=0, slice=0, span=0;
+   uint32_t start=0, extent=0;
+   assert(mt6985_bc_pitch(5,7,16,&row,&slice) && row==32 && slice==64);
+   assert(mt6985_bc_pitch(1,1,8,&row,&slice) && row==8 && slice==8);
+   assert(!mt6985_bc_pitch(UINT32_MAX,UINT32_MAX,16,&row,&slice));
+   assert(!mt6985_bc_pitch(0,4,8,&row,&slice));
+   assert(mt6985_bc_span(32,64,2,3,32,&span) && span==192);
+   assert(!mt6985_bc_span(32,32,2,3,32,&span));
+   assert(!mt6985_bc_span(32,64,2,UINT32_MAX,32,&span));
+   assert(!mt6985_bc_span(UINT64_C(4294967296),64,1,1,32,&span));
+   assert(!mt6985_bc_span(32,64,2,1,36,&span));
+   assert(!mt6985_bc_span(0,0,1,1,8,&span));
+   assert(mt6985_bc_axis(4,8,7,&start,&extent) && start==4 && extent==3);
+   assert(mt6985_bc_axis(3,UINT32_MAX,7,&start,&extent) && start==0 && extent==7);
+   assert(!mt6985_bc_axis(-1,4,16,&start,&extent));
+   assert(!mt6985_bc_axis(16,4,16,&start,&extent));
+   for (uint32_t w=1;w<=128;++w)
+      for (uint32_t h=1;h<=128;++h) {
+         assert(mt6985_bc_pitch(w,h,16,&row,&slice));
+         assert(mt6985_bc_span(row,slice,(h+3)/4,2,row,&span));
+         assert(span==2*slice);
+      }
    puts("MT6985 memory policy C tests: PASS");
    return 0;
 }

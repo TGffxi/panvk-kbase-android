@@ -485,6 +485,106 @@ def geometry_draw(s):
     return s
 
 
+
+# Eighth batch: verify BC decoder push-constant extents. Keep compact
+# formats, AFRC choice, SPIR-V, and raw/shadow memory ownership unchanged.
+def bc_bounds(s):
+    s = once(s, '#include "panvk_cmd_precomp.h"',
+             '#include "panvk_cmd_precomp.h"\n#include "mt6985_memory_policy.h"')
+    s = once(s, """struct bc_decode_src {
+   uint64_t addr;
+   uint32_t row_B;
+   uint32_t slice_B;
+};""", """struct bc_decode_src {
+   uint64_t addr;
+   uint64_t row_B;
+   uint64_t slice_B;
+};""")
+    # Two distinct decoder paths share the same clipped XY calculation.
+    old_gfx = """   const uint32_t x0 = offset.x & ~3, y0 = offset.y & ~3;
+   const uint32_t w = MIN2(extent.width + (offset.x - x0), mip.width - x0);
+   const uint32_t h = MIN2(extent.height + (offset.y - y0), mip.height - y0);
+   const uint32_t layers = vk_image_subresource_layer_count(&img->vk, subres);"""
+    new_gfx = """   uint32_t x0, y0, w, h;
+   if (!mt6985_bc_axis(offset.x, extent.width, mip.width, &x0, &w) ||
+       !mt6985_bc_axis(offset.y, extent.height, mip.height, &y0, &h) ||
+       subres->baseArrayLayer >= img->vk.array_layers) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   const uint32_t layers = vk_image_subresource_layer_count(&img->vk, subres);
+   uint64_t span;
+   if (layers > img->vk.array_layers - subres->baseArrayLayer ||
+       !mt6985_bc_span(src->row_B, src->slice_B, (h + 3) / 4, layers,
+                        ((uint64_t)w + 3) / 4 *
+                           vk_format_get_blocksize(img->vk.format), &span) ||
+       !src->addr || span - 1 > UINT64_MAX - src->addr) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }"""
+    s = once(s, old_gfx, new_gfx)
+    old_compute = """   const uint32_t x0 = offset.x & ~3, y0 = offset.y & ~3;
+   const uint32_t z0 = is_3d ? offset.z : subres->baseArrayLayer;
+   const uint32_t w = MIN2(extent.width + (offset.x - x0), mip.width - x0);
+   const uint32_t h = MIN2(extent.height + (offset.y - y0), mip.height - y0);"""
+    new_compute = """   uint32_t x0, y0, w, h;
+   if (!mt6985_bc_axis(offset.x, extent.width, mip.width, &x0, &w) ||
+       !mt6985_bc_axis(offset.y, extent.height, mip.height, &y0, &h) ||
+       (is_3d && offset.z < 0)) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   const uint32_t z0 = is_3d ? (uint32_t)offset.z : subres->baseArrayLayer;
+   const uint32_t max_z = is_3d ? mip.depth : img->vk.array_layers;
+   if (z0 >= max_z) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_UNKNOWN);
+      return;
+   }"""
+    s = once(s, old_compute, new_compute)
+    s = once(s, """   if (!w || !h || !d)
+      return;
+
+   const uint64_t src =""", """   uint64_t src_span, dst_span;
+   if (d > max_z - z0 ||
+       !mt6985_bc_span(ss->tiled_or_linear.row_stride_B, src_z_B,
+                        (h + 3) / 4, d, ((uint64_t)w + 3) / 4 * blk_B,
+                        &src_span) ||
+       !mt6985_bc_span(ds->tiled_or_linear.row_stride_B, dst_z_B,
+                        h, d, (uint64_t)w * texel_B, &dst_span)) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }
+
+   const uint64_t src =""")
+    s = once(s, """   const struct panvk_bc_decode_push push = {
+      .src = {(uint32_t)src, (uint32_t)(src >> 32)},
+      .dst = {(uint32_t)dst, (uint32_t)(dst >> 32)},""", """   if (!src || !dst || src_span - 1 > UINT64_MAX - src ||
+       dst_span - 1 > UINT64_MAX - dst) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      return;
+   }
+
+   const struct panvk_bc_decode_push push = {
+      .src = {(uint32_t)src, (uint32_t)(src >> 32)},
+      .dst = {(uint32_t)dst, (uint32_t)(dst >> 32)},""")
+    s = once(s, """         const uint32_t row_B = DIV_ROUND_UP(row_px, 4) * blk_B;
+         const struct bc_decode_src src = {
+            .addr = r->addressRange.address,
+            .row_B = row_B,
+            .slice_B = DIV_ROUND_UP(col_px, 4) * row_B,
+         };""", """         uint64_t row_B, slice_B;
+         if (!mt6985_bc_pitch(row_px, col_px, blk_B, &row_B, &slice_B)) {
+            vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+            break;
+         }
+         const struct bc_decode_src src = {
+            .addr = r->addressRange.address,
+            .row_B = row_B,
+            .slice_B = slice_B,
+         };""")
+    return s
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -500,7 +600,8 @@ def apply(root):
         changes[vk / f"csf/panvk_vX_cmd_{f}.c"] = lambda s: once(s, TSD_COPY_OLD, TSD_COPY_NEW)
     # Calculate every change before writing any file; fail on source drift.
     updates = {p: fn(p.read_text()) for p, fn in changes.items()}
-    for p, fn in ((root / "src/panfrost/libpan/draw_helper.cl", geometry_kernel),
+    for p, fn in ((vk / "panvk_vX_cmd_meta.c", bc_bounds),
+                  (root / "src/panfrost/libpan/draw_helper.cl", geometry_kernel),
                   (vk / "csf/panvk_vX_cmd_draw.c", geometry_draw),
                   (vk / "panvk_mempool.c", mempool_bounds),
                   (vk / "csf/panvk_vX_cmd_dispatch.c", compute_bounds),

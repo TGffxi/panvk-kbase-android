@@ -149,4 +149,55 @@ mt6985_desc_add(uint64_t *count, uint32_t stride, uint32_t n,
    return true;
 }
 
+
+/* The pinned BC SPIR-V uses uint byte offsets before converting to
+ * word indices. Validate the entire touched span without multiplication
+ * overflow or narrowing a 64-bit layout pitch into a uint push constant.
+ */
+static inline bool
+mt6985_bc_span(uint64_t row, uint64_t slice, uint32_t rows,
+               uint32_t layers, uint64_t row_bytes, uint64_t *span)
+{
+   if (!row_bytes || !rows || !layers || row > UINT32_MAX ||
+       slice > UINT32_MAX || row_bytes > row || row_bytes > UINT32_MAX ||
+       (row & 3) || (slice & 3) || (row_bytes & 3))
+      return false;
+   uint64_t tail = row_bytes;
+   if ((uint64_t)(rows - 1) > (UINT32_MAX - tail) / row)
+      return false;
+   tail += (uint64_t)(rows - 1) * row;
+   if (layers > 1 && (slice < tail ||
+       (uint64_t)(layers - 1) > (UINT32_MAX - tail) / slice))
+      return false;
+   *span = tail + (uint64_t)(layers - 1) * slice;
+   return true;
+}
+
+static inline bool
+mt6985_bc_axis(int32_t offset, uint32_t extent, uint32_t mip,
+               uint32_t *start, uint32_t *size)
+{
+   if (offset < 0 || (uint32_t)offset >= mip || !extent)
+      return false;
+   uint32_t o = (uint32_t)offset;
+   *start = o & ~3u;
+   uint32_t n = extent < mip - o ? extent : mip - o;
+   *size = n + o - *start;
+   return true;
+}
+
+static inline bool
+mt6985_bc_pitch(uint32_t pixels, uint32_t height, uint32_t block_bytes,
+                uint64_t *row, uint64_t *slice)
+{
+   if (!pixels || !height || (block_bytes != 8 && block_bytes != 16))
+      return false;
+   *row = (((uint64_t)pixels + 3) / 4) * block_bytes;
+   uint64_t rows = ((uint64_t)height + 3) / 4;
+   if (*row > UINT32_MAX || rows > UINT32_MAX / *row)
+      return false;
+   *slice = *row * rows;
+   return true;
+}
+
 #endif
