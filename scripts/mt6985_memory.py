@@ -1268,7 +1268,9 @@ def v14_wait_events(s):
    }
 
    bool completed =""")
-    return function(s, "kbase_subqueue_wait_seqno", edit)
+    # The pinned file has a forward declaration before the definition.
+    # The two exact, unique anchors in edit identify the definition body.
+    return edit(s)
 
 def v14_notification_va(s):
     # The kernel's group error sideband may be zero or a non-address
