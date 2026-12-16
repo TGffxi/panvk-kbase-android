@@ -623,6 +623,179 @@ def test_v13_memory_fault():
     print("MT6985 V13 memory/fault fixtures: PASS")
 
 
+
+# V13 fourth batch: bounds, ownership and concurrent notification reads.
+# Keep the observed MediaTek 1.18 cookie/mmap semantics unchanged.
+KBASE_IMPORT_SIZE_OLD = '''   const uint64_t bo_size = req.out.va_pages * page_size;
+   /* SAME_VA and NEED_MMAP'''
+KBASE_IMPORT_SIZE_NEW = '''   /* Reject invalid kernel sizes before multiplication or mmap. */
+   if (!req.out.va_pages || req.out.va_pages > SIZE_MAX / page_size ||
+       req.out.va_pages * page_size < size) {
+      mesa_loge("MT6985 V13: invalid dma-buf import extent");
+      struct kbase_ioctl_mem_free free_req = { .gpu_addr = req.out.gpu_va };
+      ioctl(dev->fd, KBASE_IOCTL_MEM_FREE, &free_req);
+      errno = EINVAL;
+      goto err_close_dmabuf;
+   }
+   const uint64_t bo_size = req.out.va_pages * page_size;
+   /* SAME_VA and NEED_MMAP'''
+KBASE_DMA_SIZE_OLD = '''   struct dma_heap_allocation_data alloc = {
+      .len = ALIGN_POT(size, page_size),'''
+KBASE_DMA_SIZE_NEW = '''   if (!size || size > SIZE_MAX - (page_size - 1)) {
+      errno = EINVAL;
+      return NULL;
+   }
+   struct dma_heap_allocation_data alloc = {
+      .len = ALIGN_POT(size, page_size),'''
+KBASE_NATIVE_SIZE_OLD = '''   uint64_t va_pages = (size + page_size - 1) / page_size;
+
+   struct kbase_kmod_bo *kbase_bo ='''
+KBASE_NATIVE_SIZE_NEW = '''   if (!size || size > SIZE_MAX - (page_size - 1)) {
+      errno = EINVAL;
+      return NULL;
+   }
+   uint64_t va_pages = (size + page_size - 1) / page_size;
+
+   struct kbase_kmod_bo *kbase_bo ='''
+KBASE_VM_OLD = '''         struct kbase_kmod_bo *kbase_bo =
+            container_of(op->map.bo, struct kbase_kmod_bo, base);
+         uint64_t va = kbase_bo->gpu_va + op->map.bo_offset;'''
+KBASE_VM_NEW = '''         if (!op->map.bo || op->map.bo->dev != vm->dev ||
+             op->map.bo_offset < 0 || !op->va.size ||
+             (uint64_t)op->map.bo_offset > op->map.bo->size ||
+             op->va.size > op->map.bo->size - (uint64_t)op->map.bo_offset) {
+            mesa_loge("MT6985 V13: invalid kbase BO map range");
+            errno = EINVAL;
+            return -1;
+         }
+         struct kbase_kmod_bo *kbase_bo =
+            container_of(op->map.bo, struct kbase_kmod_bo, base);
+         if (!kbase_bo->gpu_va ||
+             (uint64_t)op->map.bo_offset > UINT64_MAX - kbase_bo->gpu_va ||
+             op->va.size - 1 > UINT64_MAX - kbase_bo->gpu_va -
+                                  (uint64_t)op->map.bo_offset) {
+            mesa_loge("MT6985 V13: overflowing kbase GPU VA range");
+            errno = EINVAL;
+            return -1;
+         }
+         uint64_t va = kbase_bo->gpu_va + op->map.bo_offset;'''
+# Use an atomic single-consumer guard only around the non-blocking
+# readiness recheck and blocking read. Never hold it across the initial
+# ppoll timeout. On this blocking fd, two threads can otherwise both
+# observe POLLIN and the second read can hang indefinitely.
+KBASE_EVENT_FIELD_OLD = '''   uint32_t csf_error;'''
+KBASE_EVENT_FIELD_NEW = '''   uint32_t csf_error;
+   uint32_t csf_event_reader; /* atomic, one blocking read at a time */'''
+KBASE_EVENT_OLD = '''   struct base_csf_notification event;
+   ssize_t rd;
+
+   do {
+      rd = read(dev->fd, &event, sizeof(event));
+   } while (rd < 0 && errno == EINTR);
+
+   if (rd < 0)
+      return -1;
+
+   if (rd != sizeof(event)) {
+      errno = EIO;
+      return -1;
+   }
+
+   return kbase_log_csf_notification(dev, &event);'''
+KBASE_EVENT_NEW = '''   struct kbase_kmod_dev *kd =
+      container_of(dev, struct kbase_kmod_dev, base);
+   if (p_atomic_cmpxchg(&kd->csf_event_reader, 0, 1) != 0)
+      return 0;
+
+   /* Another consumer may have drained the notification since ppoll. */
+   pfd.revents = 0;
+   ret = poll(&pfd, 1, 0);
+   if (ret <= 0 || !(pfd.revents & POLLIN)) {
+      p_atomic_set(&kd->csf_event_reader, 0);
+      return ret < 0 && errno != EINTR ? -1 : 0;
+   }
+
+   struct base_csf_notification event;
+   ssize_t rd;
+   do {
+      rd = read(dev->fd, &event, sizeof(event));
+   } while (rd < 0 && errno == EINTR);
+
+   int result;
+   if (rd < 0) {
+      result = -1;
+   } else if (rd != sizeof(event)) {
+      errno = EIO;
+      result = -1;
+   } else {
+      result = kbase_log_csf_notification(dev, &event);
+   }
+   p_atomic_set(&kd->csf_event_reader, 0);
+   return result;'''
+# Explicitly initialize the guard irrespective of allocator implementation.
+KBASE_EVENT_INIT_OLD = '''   return &kbase_dev->base;'''
+KBASE_EVENT_INIT_NEW = '''   p_atomic_set(&kbase_dev->csf_event_reader, 0);
+   return &kbase_dev->base;'''
+CACHE_GRAN_OLD = '''   uint64_t start = bo_offset & ~((uint64_t)util_cache_granularity() - 1);
+   uint64_t end = ALIGN_POT(bo_offset + range, util_cache_granularity());'''
+CACHE_GRAN_NEW = '''   /* cache_ops_null has granularity zero, even for kernel sync. */
+   uint64_t granularity = util_has_cache_ops() ? util_cache_granularity() : 64;
+   uint64_t start = bo_offset & ~(granularity - 1);
+   uint64_t end = ALIGN_POT(bo_offset + range, granularity);'''
+
+def v13_kbase_bounds(src):
+    for old, new in ((KBASE_IMPORT_SIZE_OLD, KBASE_IMPORT_SIZE_NEW),
+                     (KBASE_DMA_SIZE_OLD, KBASE_DMA_SIZE_NEW),
+                     (KBASE_NATIVE_SIZE_OLD, KBASE_NATIVE_SIZE_NEW),
+                     (KBASE_VM_OLD, KBASE_VM_NEW),
+                     (KBASE_EVENT_FIELD_OLD, KBASE_EVENT_FIELD_NEW),
+                     (KBASE_EVENT_OLD, KBASE_EVENT_NEW),
+                     (KBASE_EVENT_INIT_OLD, KBASE_EVENT_INIT_NEW)):
+        src = replace_one(src, old, new)
+    return src
+
+def v13_cache_granularity(src):
+    return replace_one(src, CACHE_GRAN_OLD, CACHE_GRAN_NEW)
+
+def v13_address_lifetime(mesa):
+    kbase = mesa / "src/panfrost/lib/kmod/kbase_kmod.c"
+    common = mesa / "src/panfrost/lib/kmod/pan_kmod.c"
+    k = v13_kbase_bounds(kbase.read_text())
+    c = v13_cache_granularity(common.read_text())
+    kbase.write_text(k)
+    common.write_text(c)
+    print("MT6985 V13: BO extent validation, serialized CSF event reads, cache granularity fallback")
+
+def test_v13_address_lifetime():
+    pairs = ((KBASE_IMPORT_SIZE_OLD, KBASE_IMPORT_SIZE_NEW),
+             (KBASE_DMA_SIZE_OLD, KBASE_DMA_SIZE_NEW),
+             (KBASE_NATIVE_SIZE_OLD, KBASE_NATIVE_SIZE_NEW),
+             (KBASE_VM_OLD, KBASE_VM_NEW),
+             (KBASE_EVENT_FIELD_OLD, KBASE_EVENT_FIELD_NEW),
+             (KBASE_EVENT_OLD, KBASE_EVENT_NEW),
+             (KBASE_EVENT_INIT_OLD, KBASE_EVENT_INIT_NEW))
+    fixture = "\n".join(old for old, new in pairs)
+    out = v13_kbase_bounds(fixture)
+    for old, new in pairs:
+        assert out.count(new) == 1
+    assert "SIZE_MAX / page_size" in out
+    assert "op->va.size > op->map.bo->size -" in out
+    assert "UINT64_MAX - kbase_bo->gpu_va" in out
+    assert KBASE_EVENT_NEW.index("p_atomic_cmpxchg") < KBASE_EVENT_NEW.index("poll(&pfd, 1, 0)") < KBASE_EVENT_NEW.index("rd = read")
+    assert KBASE_EVENT_NEW.count("p_atomic_set(&kd->csf_event_reader, 0)") == 2
+    assert "util_has_cache_ops() ? util_cache_granularity() : 64" in v13_cache_granularity(CACHE_GRAN_OLD)
+    for fn, invalid in ((v13_kbase_bounds, out),
+                        (v13_kbase_bounds, fixture + KBASE_EVENT_OLD),
+                        (v13_cache_granularity, "")):
+        try:
+            fn(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("V13 address/lifetime anchor validation failed")
+    print("MT6985 V13 address/lifetime fixtures: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -655,6 +828,7 @@ def test_patch(path):
     test_ra_baseline()
     test_v13_stability()
     test_v13_memory_fault()
+    test_v13_address_lifetime()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -685,5 +859,6 @@ if __name__ == "__main__":
         rollback_ra(a.mesa)
         v13_stability(a.mesa)
         v13_memory_fault(a.mesa)
+        v13_address_lifetime(a.mesa)
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")

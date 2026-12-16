@@ -77,3 +77,17 @@ Third batch: adapt upstream 220 (edb014e7ce9f554d9f5723a560043b3e3aeff4d4) to pi
 CSF error propagation: existing kbase_log_csf_notification atomically sets context error, but seqno wait ignored it and ran watchdog. Check same existing latch at the top of the wait loop before accepting completion and around ring reservation. Snapshot existing subqueue state once at loss. Avoid submitting to a known-lost device; this is failure containment, not prevention of 0xc1. No kernel changes.
 
 Previous V13 source-only run 49788851496 passed the complete second-batch preflight. Third-batch fixtures and full generated-source checks added; no ARM64 build requested, no extra phone test required. Keep staging branch independent pending verification. Prioritize DMA-BUF mapping/ownership and descriptor lifetimes, plus compiler memory overhead; don't infer actual FD leak solely from RSS or high FD count. Retain proven display and allocator rollback.
+
+### V13 fourth batch: GPU address validation, DMA-BUF bounds, CSF notification ownership
+
+Prior source-only run 49790220064 passed, including explicit pool trimming and fatal-latch guards. This batch addresses independently identifiable correctness problems, not a claim that the V12 0xc1 root cause is known.
+
+Review of RC3 kbase import, native allocation, VM bind and cache sync:
+- Verify returned DMA-BUF kernel page count fits SIZE_MAX, is nonzero and covers the requested size before multiplying/mapping. Invalid response releases the pending region/cookie and original duplication via existing error path.
+- Reject zero or overflowing page-rounded sizes before dma-heap or native allocation. Preserve original successful IOCTL selection and cookie mapping semantics. No changes to SAME_VA/NEED_MMAP handling; observed V10/V12 presentation is retained.
+- GPU VM map validates BO ownership, nonnegative offset, nonzero extent, containment and 64-bit addition overflow before exposing AUTO_VA. Existing VM API checks did not cover range bounds. No guessed address truncation, no change to physical GPU profile.
+- Blocking kbase event fd has a poll/read race when separate queue waiters observe one event. Use one atomic consumer around a second zero-timeout poll and read, release on all exit paths. Initial ppoll remains outside guard; no new wait on mutex. Only CSF reader uses this guard, JM event path unchanged. This removes a possible indefinite block, not a proven cause of translation fault.
+- Restore common cache granularity fallback of 64 when cache ops are unavailable; 003 had dropped it while adding coalescing. Existing userland cache path unchanged.
+- Verify existing BO unmap-hook use in device memory, private BO and host copy (010), rather than alter proven mapping lifetime. Existing descriptor pool resets release set ranges; no evidence to justify freeing descriptor BOs still referenced by live sets. Don't implement broad implicit free or dedup across independently imported handles without kernel ownership evidence.
+
+Added deterministic anchor and generated-source checks. Source-only CI, no additional ARM64 build or phone test requested. Next work: classify memory usage and FD ownership (not equivalent to leak), inspect TLS/per-job descriptors and driver cache, investigate CSF tiler/descriptor lifetime. No kernel changes, no blanket newer series import.

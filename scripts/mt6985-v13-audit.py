@@ -39,6 +39,25 @@ def validate(root, full):
                 raise ValueError("depth bounds robustness: missing " + field)
         queue = check(root, vk + "csf/panvk_vX_gpu_queue.c",
               ['"PANVK_KBASE_GPU_SEMAPHORE_WAITS", false)', "MT6985 V13: CPU semaphore waits by default"])
+        kbase = check(root, "src/panfrost/lib/kmod/kbase_kmod.c",
+              ["MT6985 V13: invalid dma-buf import extent",
+               "req.out.va_pages > SIZE_MAX / page_size",
+               "MT6985 V13: invalid kbase BO map range",
+               "MT6985 V13: overflowing kbase GPU VA range",
+               "p_atomic_cmpxchg(&kd->csf_event_reader, 0, 1)",
+               "p_atomic_set(&kbase_dev->csf_event_reader, 0)"])
+        if kbase.count("size > SIZE_MAX - (page_size - 1)") < 2:
+            raise ValueError("native/dma allocation size guard missing")
+        event = kbase[kbase.index("p_atomic_cmpxchg(&kd->csf_event_reader, 0, 1)"):]
+        event = event[:event.index("return result;")]
+        if not (event.index("poll(&pfd, 1, 0)") < event.index("rd = read") and
+                event.count("p_atomic_set(&kd->csf_event_reader, 0)") == 2):
+            raise ValueError("CSF single-consumer recheck/release invariant")
+        check(root, "src/panfrost/lib/kmod/pan_kmod.c",
+              ["util_has_cache_ops() ? util_cache_granularity() : 64"])
+        # Preserve existing Kbase-specific unmap hook on the actual source.
+        for path in ("panvk_device_memory.c", "panvk_priv_bo.c", "panvk_host_copy.c"):
+            check(root, vk + path, ["pan_kmod_bo_munmap("])
         pool = check(root, vk + "panvk_cmd_pool.c",
               ["mt6985_release_free_pool_bos", "panvk_TrimCommandPool",
                "VkResult result = vk_common_ResetCommandPool",
