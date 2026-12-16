@@ -140,7 +140,7 @@ RELEASE_END = "\n#if ANDROID_API_LEVEL >= 26"
 RELEASE_INIT = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_SUBMIT = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS)\n      return result;"
 RELEASE_EXPORT = "   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                   &get_fd, pNativeFenceFd);"
-RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V8\",\n                stage, (int)result, n);\n}\n\n"
+RELEASE_HELPER = "static void\nmt6985_release_trace(const char *stage, VkResult result, unsigned *counter)\n{\n   unsigned n = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);\n   if (n <= 8 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-WSI] release stage=%s result=%d count=%u build=V9\",\n                stage, (int)result, n);\n}\n\n"
 RELEASE_INIT_FIX = "   result = vk_anb_semaphore_init_once(queue, device);\n   if (result != VK_SUCCESS) {\n      static unsigned init_errors;\n      mt6985_release_trace(\"init\", result, &init_errors);\n      return result;\n   }"
 RELEASE_SUBMIT_FIX = "   STACK_ARRAY_FINISH(wait_infos);\n   if (result != VK_SUCCESS) {\n      static unsigned submit_errors;\n      mt6985_release_trace(device->copy_sync_payloads ? \"copy\" : \"submit\",\n                           result, &submit_errors);\n      return result;\n   }"
 RELEASE_EXPORT_FIX = "   int exported_fd = -1;\n   result = device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),\n                                                     &get_fd, &exported_fd);\n   if (result == VK_SUCCESS) {\n      *pNativeFenceFd = exported_fd;\n      return VK_SUCCESS;\n   }\n\n   static unsigned export_errors;\n   mt6985_release_trace(\"export\", result, &export_errors);\n   /* GetSemaphoreFd may have exported an fd before failing to reset the\n    * private semaphore. Do not hand an fd from a failed operation to Android. */\n   if (exported_fd >= 0)\n      close(exported_fd);\n\n   /* Only recover the observed UNKNOWN error after a real, successful\n    * QueueSubmit2. Never claim completion after a failed submit or copy.\n    * AOSP allows -1 when the queue is idle and the waits are complete.\n    * https://source.android.com/docs/core/graphics/implement-vulkan */\n   if (result != VK_ERROR_UNKNOWN || device->copy_sync_payloads != NULL)\n      return result;\n\n   result = device->dispatch_table.QueueWaitIdle(_queue);\n   static unsigned idle_results;\n   mt6985_release_trace(\"wait-idle\", result, &idle_results);\n   if (result != VK_SUCCESS)\n      return result;\n\n   /* The queue no longer references this private semaphore; replace it\n    * rather than reusing a possibly still-signaled payload. */\n   device->dispatch_table.DestroySemaphore(vk_device_to_handle(device),\n                                           queue->anb_semaphore, NULL);\n   queue->anb_semaphore = VK_NULL_HANDLE;\n   *pNativeFenceFd = -1;\n   return VK_SUCCESS;"
@@ -280,6 +280,47 @@ def test_gralloc_usage():
         raise AssertionError("Double gralloc application not rejected")
     print("MT6985 V8 CPU read/write swapchain fixture: PASS")
 
+
+# V8 device log 2026-12-16: build=V8 present 30 times, no legacy
+# gralloc callback markers, mapper AFBC 0x0800000000000072, 1024
+# successful serialized releases, same corrupt physical screen.
+# AOSP getProducerUsage prioritizes GetPhysicalDeviceImageFormatProperties2
+# with VkAndroidHardwareBufferUsageANDROID over legacy callbacks.
+# https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/vulkan/libvulkan/swapchain.cpp
+# Pinned Mesa itself documents Android 16/17's AHB usage query here.
+# Apply CPU read/write preference in shared AHB query/allocation helper
+# only for ordinary 8-bit RGBA/BGRA render/transfer-dst images.
+# No change to returned mapper metadata or external import rules.
+AHB_USAGE_ANCHOR = "   if (force_linear)\n      ahb_usage |= AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;\n\n   return ahb_usage;"
+AHB_USAGE_FIX = "   if (force_linear)\n      ahb_usage |= AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;\n\n   /* Android 16 uses the AHB image-format query before legacy gralloc\n    * usage callbacks. Apply the same preference to allocation and query\n    * for ordinary RGBA8 window-like images, not protected or depth images. */\n   const bool mt6985_window_color =\n      (vk_format == VK_FORMAT_R8G8B8A8_UNORM ||\n       vk_format == VK_FORMAT_R8G8B8A8_SRGB ||\n       vk_format == VK_FORMAT_B8G8R8A8_UNORM ||\n       vk_format == VK_FORMAT_B8G8R8A8_SRGB) &&\n      (vk_usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |\n                   VK_IMAGE_USAGE_TRANSFER_DST_BIT)) &&\n      !(vk_create & (VK_IMAGE_CREATE_PROTECTED_BIT |\n                     VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT));\n   if (mt6985_gralloc_linear() && mt6985_window_color)\n      ahb_usage |= AHARDWAREBUFFER_USAGE_CPU_READ_RARELY |\n                   AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;\n\n   return ahb_usage;"
+AHB_QUERY_ANCHOR = "   const uint64_t ahb_usage = vk_image_format_info_to_ahb_usage(info);\n   if (!vk_ahb_probe_format(ahb_format, ahb_usage)) {"
+AHB_QUERY_FIX = "   const uint64_t ahb_usage = vk_image_format_info_to_ahb_usage(info);\n   static unsigned mt6985_ahb_queries;\n   unsigned n = __atomic_add_fetch(&mt6985_ahb_queries, 1, __ATOMIC_RELAXED);\n   if (n <= 32 || (n & (n - 1)) == 0)\n      mesa_logi(\"[MT6985-V9] AHB usage query format=%u ahb_format=%u usage=0x%llx vk_usage=0x%llx count=%u\",\n                (unsigned)info->format, (unsigned)ahb_format,\n                (unsigned long long)ahb_usage,\n                (unsigned long long)vk_image_format_info_2_usage(info), n);\n   if (!vk_ahb_probe_format(ahb_format, ahb_usage)) {"
+
+def fix_ahb_usage(src):
+    if "[MT6985-V9] AHB usage query" in src:
+        raise ValueError("Already patched AHB usage")
+    return replace_one(replace_one(src, AHB_USAGE_ANCHOR, AHB_USAGE_FIX),
+                       AHB_QUERY_ANCHOR, AHB_QUERY_FIX)
+
+def test_ahb_usage():
+    out = fix_ahb_usage(AHB_USAGE_ANCHOR + "\n" + AHB_QUERY_ANCHOR)
+    assert out.count("AHARDWAREBUFFER_USAGE_CPU_READ_RARELY") == 1
+    assert "VK_IMAGE_CREATE_PROTECTED_BIT" in out
+    assert "VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT" in out
+    assert "VK_IMAGE_USAGE_TRANSFER_DST_BIT" in out
+    assert "mt6985_gralloc_linear() && mt6985_window_color" in out
+    assert out.count("vk_image_format_info_to_ahb_usage(info)") == 1
+    assert out.count("vk_ahb_probe_format(ahb_format, ahb_usage)") == 1
+    assert "[MT6985-V9] AHB usage query" in out
+    try:
+        fix_ahb_usage(out)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Double AHB usage application not rejected")
+    print("MT6985 V9 modern Android AHB usage fixture: PASS")
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -302,6 +343,7 @@ def test_patch(path):
     test_kbase_copy()
     test_sync_release()
     test_gralloc_usage()
+    test_ahb_usage()
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -320,7 +362,8 @@ if __name__ == "__main__":
         mapper.write_text(fix_native_fd(mapper.read_text()))
         print("MT6985: native single-plane fd selection guarded by allocation size")
         runtime = a.mesa / "src/vulkan/runtime/vk_android.c"
-        runtime.write_text(fix_gralloc_usage(fix_sync_release(fix_release(fix_anb_import(runtime.read_text())))))
+        runtime.write_text(fix_ahb_usage(fix_gralloc_usage(fix_sync_release(fix_release(fix_anb_import(runtime.read_text()))))))
+        print("MT6985 V9: modern AHB image-format usage query")
         print("MT6985 V8: CPU read/write swapchain request; preserve actual modifier")
         print("MT6985 V6: ordered waits and verified idle before native release")
         print("MT6985: release stage trace and completion-checked export fallback")
