@@ -84,6 +84,49 @@ def fix_native_fd(src):
     return replace_one(src, FD_ANCHOR, FD_FIX)
 
 
+
+# Device round 2 (09:52): mapper selected fd index 1, but ANB import still
+# queried handle->data[0] in pinned Mesa vk_android_import_anb_memory.
+# Reuse the same validated mapper result for single-plane buffers when fd0
+# is unseekable; never invent a layout or override memory type compatibility.
+ANB_ANCHOR = "   int dma_buf_fd = anb->handle->data[0];"
+ANB_FIX = r'''   int dma_buf_fd = anb->handle->data[0];
+   if (lseek(dma_buf_fd, 0, SEEK_END) < 0) {
+      struct u_gralloc_buffer_handle gr_handle = {
+         .handle = anb->handle,
+         .hal_format = anb->format,
+         .pixel_stride = anb->stride,
+      };
+      struct u_gralloc_buffer_basic_info info = {0};
+      struct u_gralloc *gralloc = vk_android_get_ugralloc();
+      if (!gralloc ||
+          u_gralloc_get_buffer_basic_info(gralloc, &gr_handle, &info) != 0 ||
+          info.num_planes != 1 || info.fds[0] < 0 ||
+          lseek(info.fds[0], 0, SEEK_END) <= 0)
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+      int selected = -1;
+      for (int j = 0; j < anb->handle->numFds; j++) {
+         if (anb->handle->data[j] == info.fds[0]) {
+            selected = j;
+            break;
+         }
+      }
+      if (selected < 0)
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      dma_buf_fd = info.fds[0];
+      static unsigned mt6985_anb_count;
+      unsigned n = __atomic_add_fetch(&mt6985_anb_count, 1, __ATOMIC_RELAXED);
+      if (n <= 8 || (n & (n - 1)) == 0)
+         mesa_logi("[MT6985-WSI] ANB import selected=%d count=%u", selected, n);
+   }'''
+
+def fix_anb_import(src):
+    if "ANB import selected" in src:
+        raise ValueError("Already patched ANB import")
+    return replace_one(src, ANB_ANCHOR, ANB_FIX)
+
+
 def test_patch(path):
     # Reconstruct the added portion of the upstream WSI patch for a fixture.
     lines = path.read_text().splitlines()
@@ -100,6 +143,8 @@ def test_patch(path):
         pass
     else:
         raise AssertionError("Double application not rejected")
+    assert fix_anb_import(ANB_ANCHOR).count("ANB import selected") == 1
+    assert fix_native_fd(FD_ANCHOR).count("native-fd original_size") == 1
     print("RC3 WSI trace fixture: PASS")
 
 if __name__ == "__main__":
@@ -117,5 +162,8 @@ if __name__ == "__main__":
         mapper = a.mesa / "src/util/u_gralloc/u_gralloc_fallback.c"
         mapper.write_text(fix_native_fd(mapper.read_text()))
         print("MT6985: native single-plane fd selection guarded by allocation size")
+        runtime = a.mesa / "src/vulkan/runtime/vk_android.c"
+        runtime.write_text(fix_anb_import(runtime.read_text()))
+        print("MT6985: ANB import reuses validated mapper fd")
     if not (a.self_test or a.mesa):
         p.error("provide --mesa and/or --self-test")
