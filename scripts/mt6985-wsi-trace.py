@@ -390,7 +390,7 @@ VERTEX_PROBE = """const bool mt_target = device->kmod.dev->props.gpu_id == 0xb8a
                            instance->drirc.misc.enable_vertex_pipeline_stores_atomics) ||
                           instance->drirc.misc.force_enable_shader_atomics;
    if (mt_target)
-      mesa_logi("MT6985 V14.7 vertexStores=%u forced=%u",
+      mesa_logi("MT6985 V14.8 vertexStores=%u forced=%u",
                 (unsigned)mt_vertex, (unsigned)instance->drirc.misc.force_enable_shader_atomics);
 
    *features = (struct vk_features){"""

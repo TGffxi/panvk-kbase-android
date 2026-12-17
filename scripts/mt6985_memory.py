@@ -310,7 +310,7 @@ def kbase_source(s):
     s = once(s, "   p_atomic_set(&kbase_dev->csf_event_reader, 0);", """   memset(&kbase_dev->mt6985_stats, 0, sizeof(kbase_dev->mt6985_stats));
    p_atomic_set(&kbase_dev->csf_event_reader, 0);
    if (kbase_dev->is_csf)
-      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.7 push slots; BC AFRC off");""")
+      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.8 meta isolation; BC AFRC off");""")
     for name in ("kbase_kmod_import_dmabuf", "kbase_kmod_bo_alloc"):
         s = function(s, name, lambda b: once(b, "   return &kbase_bo->base;",
             "   mt6985_bo_track(kbase_dev, kbase_bo);\n   return &kbase_bo->base;"))
@@ -419,11 +419,105 @@ def push_commands(s):
    if (unlikely(set_layout->desc_count > MAX_PUSH_DESCS)) {
       static unsigned reported;
       if (!__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED))
-         mesa_logi("MT6985 V14.7 expanded push PATH slots=%u",
+         mesa_logi("MT6985 V14.8 expanded push PATH slots=%u",
                    (unsigned)set_layout->desc_count);
    }
 """.replace("COMMAND", cmd).replace("PATH", "direct" if cmd == "cmd" else "template") + anchor)
     return '#include "util/log.h"\n' + s
+
+
+# The RC3 CPU push object is command-buffer-owned. Separate internal
+# set 0 from the application's set without copying a variable-length array.
+META_HELPERS = """
+static void
+mt6985_meta_enter(struct panvk_descriptor_state *state,
+                  struct mt6985_meta_saved *saved)
+{
+   saved->bound = state->sets[0];
+   saved->push = state->push_sets[0];
+   saved->dirty = BITSET_TEST(state->dirty_push_sets, 0);
+   state->sets[0] = NULL;
+   state->push_sets[0] = state->mt_meta_spare;
+   state->mt_meta_spare = NULL;
+   BITSET_CLEAR(state->dirty_push_sets, 0);
+}
+
+static void
+mt6985_meta_leave(struct panvk_descriptor_state *state,
+                  const struct mt6985_meta_saved *saved)
+{
+   /* Allocation and reset still use cmdbuf->push_sets. No object escapes
+    * to another command buffer. Nested spare objects remain pool-owned. */
+   if (state->push_sets[0])
+      state->mt_meta_spare = state->push_sets[0];
+   state->sets[0] = saved->bound;
+   state->push_sets[0] = saved->push;
+   if (saved->dirty)
+      BITSET_SET(state->dirty_push_sets, 0);
+   else
+      BITSET_CLEAR(state->dirty_push_sets, 0);
+}
+"""
+
+
+def meta_state_header(s):
+    return once(s, "   struct panvk_descriptor_set *push_sets[MAX_SETS];",
+                """   struct panvk_descriptor_set *push_sets[MAX_SETS];
+   struct panvk_descriptor_set *mt_meta_spare;""")
+
+
+def meta_context_header(s):
+    old = """   const struct panvk_descriptor_set *set0;
+   struct {
+      struct panvk_opaque_desc desc_storage[MAX_PUSH_DESCS];
+      uint64_t descs_dev_addr;
+      uint32_t desc_count;
+      bool dirty;
+   } push_set0;"""
+    if s.count(old) != 2:
+        raise ValueError("unexpected graphics/compute meta context")
+    s = s.replace(old, "   struct mt6985_meta_saved mt_saved;")
+    return once(s, "struct panvk_cmd_meta_compute_save_ctx {", """struct mt6985_meta_saved {
+   const struct panvk_descriptor_set *bound;
+   struct panvk_descriptor_set *push;
+   bool dirty;
+};
+
+struct panvk_cmd_meta_compute_save_ctx {""")
+
+
+def meta_isolation(s):
+    for stage in ("compute", "gfx"):
+        state = "cmdbuf->state." + stage + ".desc_state"
+        decl = "   struct panvk_descriptor_set *push_set0 =\n      " + state + ".push_sets[0];\n"
+        def enter(b):
+            start = b.index("   const struct panvk_descriptor_set *set0 =")
+            end = b.index("   save_ctx->push_constants =", start)
+            old = b[start:end]
+            if decl not in old or "memcpy(save_ctx->push_set0.desc_storage," not in old:
+                raise ValueError("unexpected meta save")
+            return b[:start] + f"""   mt6985_meta_enter(&{state}, &save_ctx->mt_saved);
+   if (save_ctx->mt_saved.push && save_ctx->mt_saved.bound == save_ctx->mt_saved.push) {{
+      static unsigned observed;
+      unsigned slots = save_ctx->mt_saved.push->desc_count;
+      unsigned bit = slots > MAX_PUSH_DESCS ? 2u : 1u;
+      if (!(__atomic_load_n(&observed, __ATOMIC_RELAXED) & bit) &&
+          !(__atomic_fetch_or(&observed, bit, __ATOMIC_RELAXED) & bit))
+         mesa_logi("MT6985 V14.8 meta {stage} push slots=%u dirty=%u",
+                   slots, (unsigned)save_ctx->mt_saved.dirty);
+   }}
+
+""" + b[end:]
+        def leave(b):
+            b = once(b, decl, "")
+            start = b.index("   " + state + ".sets[0] = save_ctx->set0;")
+            end = b.index("   cmdbuf->state.push_constants =", start)
+            if "memcpy(push_set0->descs.host," not in b[start:end]:
+                raise ValueError("unexpected meta restore")
+            return b[:start] + f"   mt6985_meta_leave(&{state}, &save_ctx->mt_saved);\n\n" + b[end:]
+        s = function(s, "meta_" + stage + "_start", enter)
+        s = function(s, "meta_" + stage + "_end", leave)
+    return once(s, "static void\nmeta_compute_start(", '#include "util/log.h"\n' + META_HELPERS + "\nstatic void\nmeta_compute_start(")
 
 
 def descriptor_bounds(s):
@@ -1563,6 +1657,9 @@ def apply(root):
                   (vk / "csf/panvk_vX_cmd_dispatch.c", compute_bounds),
                   (vk / "csf/panvk_vX_cmd_precomp.c", precomp_bounds),
                   (vk / "panvk_cmd_desc_state.h", push_storage),
+                  (vk / "panvk_cmd_desc_state.h", meta_state_header),
+                  (vk / "panvk_cmd_meta.h", meta_context_header),
+                  (vk / "panvk_vX_cmd_meta.c", meta_isolation),
                   (vk / "panvk_vX_cmd_desc_state.c", push_commands),
                   (vk / "panvk_vX_descriptor_set.c", descriptor_bounds)):
         updates[p] = fn(updates[p] if p in updates else p.read_text())

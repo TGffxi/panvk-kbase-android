@@ -16,11 +16,11 @@ fork = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], te
 if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != fork:
     raise SystemExit("Package source commit does not match workflow checkout")
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 V14.7 Push", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-v14.7-push.1", "vendor": "Mesa",
-    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.7",
+    "schemaVersion": 1, "name": "PanVK MT6985 V14.8 Meta", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-v14.8-meta.1", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.8",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "Expanded push descriptor backing and original vertex feature selection. Experimental.",
+    "description": "Separate graphics and compute meta descriptors from application state. Experimental.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False
@@ -31,6 +31,7 @@ write("SOURCE.json", {
     "forkCommit": fork,
     "sourceAuditSha256": sha(root / "scripts/mt6985-v13-audit.py"),
     "hostTestSha256": sha(root / "scripts/mt6985_memory_policy_test.c"),
+    "metaTestSha256": sha(root / "scripts/mt6985_meta_test.py"),
     "workflowRunId": os.environ.get("GITHUB_RUN_ID"),
     "traceSha256": sha(root / "scripts/mt6985-wsi-trace.py"),
     "memoryTransformSha256": sha(root / "scripts/mt6985_memory.py"),

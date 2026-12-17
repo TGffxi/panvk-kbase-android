@@ -341,3 +341,30 @@ V14.4 still hit 0xc1. Cherry explicitly warns about missing vertex-only
 texture reads in V14.3/4/5 (3/3/2 occurrences, none in earlier V14.x logs).
 Do not force capabilities. WSI, compiler and TLS unchanged from V14.6.
 Hardware validation pending. Keep the CPU and GPU failure hypotheses separate.
+
+### V14.8 – isolate internal set 0 during graphics and compute operations
+
+V14.7 widened the command object but missed both fixed 32-slot snapshots
+in panvk_cmd_meta.h. With an active push set 0, meta_*_start still copied
+desc_count * 32 bytes into those arrays. 34 slots cross that boundary by
+64 bytes. Stop using V14.7. No V14.7 phone log or evidence of actual
+crossing on this workload yet.
+
+Reference: Mesa d21aa333708f96fc76ecd6416a2765a35353c052 and
+Alhkxsj/mesa src/panfrost/vulkan/panvk_vX_cmd_meta.c separate application
+push state from meta draws. Retain the RC3 pool, CPU staging and upload ABI.
+Save the bound set, push pointer and dirty bit independently. Reuse an
+internal staging object per descriptor state. Nested operations detach the
+spare while in use. Additional objects stay on the original command buffer
+list until reset. Graphics and compute have separate state. No stack copy,
+no new BO ownership, no change to WSI or features.
+
+Asterwake dm/gfx/vk_android/vka_pso.c selects push by logical count and
+driver limit. The compiled Cherry APK may differ. New bounded log markers
+report actual active push slot usage on entry per path and size class.
+Inspiration from Alhkxsj/panvk-kbase-validation: test observable data, not
+just successful calls. Run the exact generated enter/leave helpers on host
+with 4632 combinations of sizes, bindings, dirty bits and reuse, checking
+nested restores and byte preservation. Not GPU readback or CTS validation.
+G720 device parameters, Panthor kernel handling, and MaliBridge dummy
+resources were not transplanted. No -5 placement signature in V14.1/4/5.

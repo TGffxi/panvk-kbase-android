@@ -254,9 +254,18 @@ def validate(root, full):
               ["ralloc_free(block->ssa_live_out)", "ralloc_array(blk, BITSET_WORD, words)"])
         check(root, "src/panfrost/compiler/bifrost/bi_ra.c",
               ["[MT6985-V13] LCRA baseline", "f < l->failed_count"], ["lcra_flush_pending", "bi_update_lcra", "iter_count < max_iters / 2"])
-        check(root, vk + "panvk_vX_physical_device.c", ["MT6985 V14.7 vertexStores=", "gpu_id == 0xb8a21020u", "mt_vertex,"], ["!mt_target &&"])
+        check(root, vk + "panvk_vX_physical_device.c", ["MT6985 V14.8 vertexStores=", "gpu_id == 0xb8a21020u", "mt_vertex,"], ["!mt_target &&"])
         check(root, vk + "panvk_cmd_desc_state.h",
               ["MT6985_PUSH_SLOTS (6u * MAX_PUSH_DESCS)", "descs[MT6985_PUSH_SLOTS]"])
+        check(root, vk + "panvk_cmd_meta.h", ["struct mt6985_meta_saved"], ["desc_storage[MAX_PUSH_DESCS]"])
+        meta = check(root, vk + "panvk_vX_cmd_meta.c", ["meta gfx push slots", "meta compute push slots"],
+                     ["push_set0.desc_storage"])
+        for stage in ("compute", "gfx"):
+            for action in ("enter", "leave"):
+                if meta.count(f"mt6985_meta_{action}(&cmdbuf->state.{stage}.desc_state,") != 1:
+                    raise ValueError("unbalanced meta descriptor state")
+        from mt6985_meta_test import run as test_meta
+        test_meta(meta, (root / vk / "panvk_cmd_meta.h").read_text())
         pushes = check(root, vk + "panvk_vX_cmd_desc_state.c",
                        ["expanded push direct", "expanded push template"])
         if pushes.count("set_layout->desc_count > MT6985_PUSH_SLOTS") != 2:
