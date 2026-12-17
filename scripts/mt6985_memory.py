@@ -310,7 +310,7 @@ def kbase_source(s):
     s = once(s, "   p_atomic_set(&kbase_dev->csf_event_reader, 0);", """   memset(&kbase_dev->mt6985_stats, 0, sizeof(kbase_dev->mt6985_stats));
    p_atomic_set(&kbase_dev->csf_event_reader, 0);
    if (kbase_dev->is_csf)
-      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.3 G715; BC AFRC off");""")
+      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.4 CSF history; BC AFRC off");""")
     for name in ("kbase_kmod_import_dmabuf", "kbase_kmod_bo_alloc"):
         s = function(s, name, lambda b: once(b, "   return &kbase_bo->base;",
             "   mt6985_bo_track(kbase_dev, kbase_bo);\n   return &kbase_bo->base;"))
@@ -1039,6 +1039,41 @@ kbase_kmod_mt6985_log_va(struct pan_kmod_dev *dev, const char *why,
              (unsigned long long)r.base, (unsigned long long)r.size);
 }
 
+void
+kbase_kmod_mt6985_emit_record(struct pan_kmod_dev *dev, uint32_t group,
+                              uint32_t sq, uint64_t seq, uint64_t addr,
+                              uint32_t bytes, uint32_t flush)
+{
+   struct kbase_kmod_dev *kd = container_of(dev, struct kbase_kmod_dev, base);
+   simple_mtx_lock(&kd->mt6985_va_lock);
+   kd->mt_recent[kd->mt_next] = (struct mt6985_emit_record){
+      seq, addr, group, sq, bytes, flush
+   };
+   kd->mt_next = (kd->mt_next + 1) % 64;
+   if (kd->mt_count < 64)
+      kd->mt_count++;
+   simple_mtx_unlock(&kd->mt6985_va_lock);
+}
+
+static void
+mt6985_dump_recent(struct pan_kmod_dev *dev)
+{
+   struct kbase_kmod_dev *kd = container_of(dev, struct kbase_kmod_dev, base);
+   struct mt6985_emit_record recent[64];
+   simple_mtx_lock(&kd->mt6985_va_lock);
+   const unsigned count = kd->mt_count;
+   for (unsigned i = 0; i < count; ++i)
+      recent[i] = kd->mt_recent[(kd->mt_next + 63 - i) % 64];
+   simple_mtx_unlock(&kd->mt6985_va_lock);
+   for (unsigned i = 0; i < count; ++i) {
+      const struct mt6985_emit_record *r = &recent[i];
+      struct mt6985_va_record bo = {0};
+      int match = mt6985_va_lookup(kd, r->addr, r->bytes, &bo);
+      mesa_loge("MT6985 V14.4 emitted age=%u group=%u sq=%u seq=%llu bytes=%u flush=%u match=%d",
+                i, r->group, r->sq, (unsigned long long)r->seq, r->bytes, r->flush, match);
+   }
+}
+
 bool
 kbase_kmod_mt6985_validate_stream(struct pan_kmod_dev *dev,
                                  uint64_t addr, uint32_t bytes)
@@ -1070,7 +1105,12 @@ def v14_va_tracking(s):
     s = once(s, "   } mt6985_stats;", """   } mt6985_stats;
    simple_mtx_t mt6985_va_lock;
    struct kbase_kmod_bo *mt6985_live, *mt6985_hint;
-   struct mt6985_va_history mt6985_retired;""")
+   struct mt6985_va_history mt6985_retired;
+   struct mt6985_emit_record {
+      uint64_t seq, addr;
+      uint32_t group, sq, bytes, flush;
+   } mt_recent[64];
+   unsigned mt_next, mt_count;""")
     s = once(s, "   bool mt6985_tracked;", """   bool mt6985_tracked;
    struct kbase_kmod_bo *mt6985_prev, *mt6985_next;""")
     s = once(s, "static void\nmt6985_bo_report(", VA_TRACK_HELPER +
@@ -1082,6 +1122,7 @@ def v14_va_tracking(s):
     s = once(s, "   simple_mtx_init(&kbase_dev->kcpu.lock, mtx_plain);",
              """   simple_mtx_init(&kbase_dev->kcpu.lock, mtx_plain);
    simple_mtx_init(&kbase_dev->mt6985_va_lock, mtx_plain);
+   kbase_dev->mt_next = kbase_dev->mt_count = 0;
    kbase_dev->mt6985_live = kbase_dev->mt6985_hint = NULL;
    memset(&kbase_dev->mt6985_retired, 0, sizeof(kbase_dev->mt6985_retired));""")
     # Failure paths already destroy kcpu.lock after pan_kmod_dev_cleanup.
@@ -1097,6 +1138,9 @@ def v14_va_tracking(s):
 def v14_va_header(s):
     return once(s, "bool kbase_kmod_supports_dmabuf(const struct pan_kmod_dev *dev);",
         """bool kbase_kmod_supports_dmabuf(const struct pan_kmod_dev *dev);
+void kbase_kmod_mt6985_emit_record(struct pan_kmod_dev *dev, uint32_t group,
+                                  uint32_t sq, uint64_t seq, uint64_t addr,
+                                  uint32_t bytes, uint32_t flush);
 void kbase_kmod_mt6985_log_va(struct pan_kmod_dev *dev, const char *why,
                             uint64_t addr, uint64_t bytes);
 bool kbase_kmod_mt6985_validate_stream(struct pan_kmod_dev *dev,
@@ -1232,6 +1276,9 @@ def v14_job_history(s):
     s = function(s, "kbase_subqueue_emit_job", lambda b: once(b,
         "   subq->kbase.emitted_jobs++;",
         """   subq->kbase.emitted_jobs++;
+   kbase_kmod_mt6985_emit_record(dev->kmod.dev, subq->kbase.group_handle,
+                                 subqueue, subq->kbase.emitted_jobs,
+                                 stream_addr, stream_size, flush_id);
    uint32_t history = mt6985_cs_history_index(subq->kbase.emitted_jobs);
    STATIC_ASSERT(ARRAY_SIZE(subq->kbase.mt6985_jobs) == MT6985_CS_HISTORY_COUNT);
    /* Invalidate the slot before reusing it. All scalar accesses use
@@ -1307,6 +1354,7 @@ def v14_wait_events(s):
     return edit(s)
 
 def v14_notification_va(s):
+    s = once(s, '#include "mt6985_memory_policy.h"', '#include "mt6985_memory_policy.h"\nstruct pan_kmod_dev;\nstatic void mt6985_dump_recent(struct pan_kmod_dev *dev);')
     # The kernel's group error sideband may be zero or a non-address
     # encoding. Classify only as a candidate, not an asserted fault VA.
     return function(s, "kbase_log_csf_notification", lambda b: once(b,
@@ -1316,6 +1364,7 @@ def v14_notification_va(s):
       if (payload->sideband)
          kbase_kmod_mt6985_log_va(dev, "fatal group sideband candidate",
                                  (uint64_t)payload->sideband, 1);
+      mt6985_dump_recent(dev);
       break;"""))
 
 
@@ -1388,9 +1437,12 @@ def v14_completion_order(s):
          /* A nonblocking notification check closes the fast-path gap
           * without changing the existing explicit init fallback. */
          kbase_kmod_csf_wait_event(dev->kmod.dev, 0);
-         if (kbase_kmod_csf_has_error(dev->kmod.dev))
+         if (kbase_kmod_csf_has_error(dev->kmod.dev)) {
+            for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+               kbase_log_subqueue_state(queue, i, "fatal before completion");
             return vk_queue_set_lost(&queue->vk,
                                      "kbase: fatal CSF event before completion");
+         }
          break;
       }
 

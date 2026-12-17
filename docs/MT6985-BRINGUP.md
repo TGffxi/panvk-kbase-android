@@ -266,3 +266,15 @@ the feature path. See zenithblue-oss/panvk-kbase-android issue 29 (different
 device and fault) and skoghostz/cherry-native issue 17 (possible increased
 residency on fallback). This is an app-path experiment, not an MMU fix.
 Keep prewarm skip near three seconds and start promptly at the menu.
+
+### V14.4 notification coverage
+
+V14.3 vertexStores=0 forced=0, full video (9253 DQout), 49 paired
+cleanup logs, no recorded native signal. CSF 0xc1 still occurred 72 ms
+after TLS stride 4096. Nonzero sideband classified unknown. Six captures
+show a 4827 draw / 12 clear-copy submission in the hang report, but only
+a partial submission is confirmed here. No per-queue snapshot in V14.3.
+Keep V14.3 behavior for comparison. Add missing completion error snapshot
+and device-wide scalar history at group notification (64 records newest
+first). No queue pointer retention. Emission does not mean published,
+fetched or pending. Match reflects VA tracking at dump time only.
