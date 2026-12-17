@@ -296,3 +296,21 @@ unconditional. Use that operand in the equivalent CS sequence here, not
 Panthor ioctls. Keep the real observed ID for diagnostics. No changes to
 CPU MEM_SYNC, TLS, vertex policy or completion. More cache traffic possible.
 This tests stale command/descriptor visibility, not proof of cause.
+
+### V14.6 compiler liveness
+
+V14.5: 9253 second-session outputs, no CSF fault recorded before vk-prewarm
+SIGSEGV. ELF SHA256 1950456f751e478bf8b6596533256f321259596a0a8a63b44e8a7bea24280bfa.
+LR-4 0x12fd004 unsafe_free, caller 0x1544a74 bi_compute_liveness_ssa,
+second ralloc_free (+112 block field, ssa_live_out). Execution attempted
+in a non-executable Mali mapping. Similar teardown symptom in V14.1.
+This identifies the victim, not the writer. GPU cache experiment inconclusive.
+
+Droid-Deck/DroidDeck external/MaliBridge -> ASEbrahim/MaliBridge.
+server/server_hang.c inspired pre-RA identification using Mesa's existing
+source hash prefix (zero may be unavailable, not a unique pipeline ID).
+No copying code, no signal/longjmp recovery, skipped draws or server dependency.
+Use one block-owned pair and one pass-local scratch instead of retaining a
+new temporary per predecessor visit until block destruction. Same worklist
+and transfer equations. Test for native fault, CSF fault and first visible
+world frame separately. No assumption that this fixes GPU translation.

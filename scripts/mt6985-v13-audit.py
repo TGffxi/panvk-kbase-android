@@ -249,11 +249,14 @@ def validate(root, full):
         if "kbase_cache_invalidate_range(" not in queue[i:j] or "kbase_seqno_stride()" not in queue[i:j]:
             raise ValueError("GPU semaphore fast path: missing cache invalidation")
 
+        check(root, "src/panfrost/compiler/bifrost/bi_liveness.c",
+              ["block->ssa_live_out = block->ssa_live_in + words;", "ralloc_free(mt_edge);"],
+              ["ralloc_free(block->ssa_live_out)", "ralloc_array(blk, BITSET_WORD, words)"])
         check(root, "src/panfrost/compiler/bifrost/bi_ra.c",
               ["[MT6985-V13] LCRA baseline", "f < l->failed_count"], ["lcra_flush_pending", "bi_update_lcra", "iter_count < max_iters / 2"])
         check(root, vk + "panvk_vX_physical_device.c", ["MT6985 V14.3 vertexStores=", "gpu_id == 0xb8a21020u", "mt_vertex,"])
         check(root, "src/panfrost/compiler/bifrost/bifrost_compile.c",
-              ["MT6985 V14.3 compute cleanup begin", "MT6985 V14.3 compute cleanup end"])
+              ["MT6985 V14.6 pre-RA hash64=", "MT6985 V14.6 compute cleanup begin", "MT6985 V14.6 compute cleanup end"])
         check(root, "src/util/u_gralloc/u_gralloc_fallback.c",
               ["[MT6985-V13] fd candidate", "sysconf(_SC_PAGESIZE)",
                "size == rounded", "if (matches == 1)", "rc = -EINVAL;"])

@@ -400,18 +400,55 @@ def vertex_control(s):
     s = replace_one(s, "*features = (struct vk_features){", VERTEX_PROBE)
     return '#include "util/log.h"\n' + s
 
+def compact_ssa(src):
+    # Both vectors have the same lifetime. Only the base is an owner.
+    src = replace_one(src, """      ralloc_free(block->ssa_live_in);
+      ralloc_free(block->ssa_live_out);
+
+      block->ssa_live_in = rzalloc_array(block, BITSET_WORD, words);
+      block->ssa_live_out = rzalloc_array(block, BITSET_WORD, words);""",
+        """      ralloc_free(block->ssa_live_in);
+      /* MT6985 paired SSA masks. Keep a valid base for zero-word passes. */
+      block->ssa_live_in = rzalloc_array(block, BITSET_WORD,
+                                        2 * (size_t)MAX2(words, 1u));
+      if (!block->ssa_live_in)
+         abort();
+      block->ssa_live_out = block->ssa_live_in + words;""")
+    # Edge propagation overwrites all words before use and does not
+    # retain the temporary. Reuse it across the fixed-point iteration.
+    src = replace_one(src, "   /* Iterate the work list */",
+        """   BITSET_WORD *mt_edge = NULL;
+   /* Iterate the work list */""")
+    src = replace_one(src, "         BITSET_WORD *live = ralloc_array(blk, BITSET_WORD, words);",
+        """         if (!mt_edge) {
+            mt_edge = ralloc_array(ctx, BITSET_WORD, MAX2(words, 1u));
+            if (!mt_edge)
+               abort();
+         }
+         BITSET_WORD *live = mt_edge;""")
+    return replace_one(src, "   u_worklist_fini(&worklist);",
+                       "   ralloc_free(mt_edge);\n   u_worklist_fini(&worklist);")
+
 def trace_cleanup(src):
+    src = replace_one(src, "   bi_register_allocate(ctx);", """   if (ctx->stage == MESA_SHADER_COMPUTE && ctx->ssa_alloc >= 4096) {
+      uint64_t mt_id = 0;
+      memcpy(&mt_id, &nir->info.source_blake3, sizeof(mt_id));
+      mesa_logi("MT6985 V14.6 pre-RA hash64=%016llx nodes=%u blocks=%u",
+                (unsigned long long)mt_id, (unsigned)ctx->ssa_alloc,
+                (unsigned)ctx->num_blocks);
+   }
+   bi_register_allocate(ctx);""")
     src = replace_one(src, '#include "util/u_hexdump.h"',
                       '#include "util/u_hexdump.h"\n#include "util/log.h"')
     return replace_one(src, "   ralloc_free(ctx);", """   const bool mt_trace = ctx->stage == MESA_SHADER_COMPUTE &&
                          (ctx->ssa_alloc >= 8192 || ctx->info.tls_size >= 1024);
    if (mt_trace)
-      mesa_logi("MT6985 V14.3 compute cleanup begin nodes=%u tls=%u blocks=%u",
+      mesa_logi("MT6985 V14.6 compute cleanup begin nodes=%u tls=%u blocks=%u",
                 (unsigned)ctx->ssa_alloc, (unsigned)ctx->info.tls_size,
                 (unsigned)ctx->num_blocks);
    ralloc_free(ctx);
    if (mt_trace)
-      mesa_logi("MT6985 V14.3 compute cleanup end");""")
+      mesa_logi("MT6985 V14.6 compute cleanup end");""")
 
 def rollback_ra(mesa):
     import subprocess
@@ -430,6 +467,8 @@ def rollback_ra(mesa):
         target.write_text(trace_ra_baseline(target.read_text()))
         compiler = target.with_name("bifrost_compile.c")
         compiler.write_text(trace_cleanup(compiler.read_text()))
+        live = target.with_name("bi_liveness.c")
+        live.write_text(compact_ssa(live.read_text()))
     except BaseException:
         target.write_bytes(before)
         raise
