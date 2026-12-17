@@ -16,11 +16,11 @@ fork = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], te
 if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != fork:
     raise SystemExit("Package source commit does not match workflow checkout")
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 V14.9 Global", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-v14.9-global.1", "vendor": "Mesa",
-    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.9",
+    "schemaVersion": 1, "name": "PanVK MT6985 V14.10 Bindings", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-v14.10-bindings.1", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.10",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "Guard zero-address global shader loads on MT6985. V14.8 descriptor isolation retained. Experimental.",
+    "description": "MT6985 optional null descriptors off. Trace recorded draw, compute and fragment streams. Experimental.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False

@@ -1664,6 +1664,83 @@ mt6985_global_read(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    }""")
 
 
+def mt_recording_header(s):
+    anchor = "      bool contains_timestamp_queries;"
+    return once(s, anchor, anchor + """
+      struct {
+         unsigned draws, indirect, dispatches, passes, color, depth;
+         unsigned width, height;
+      } mt_record;""")
+
+
+def mt_record_draw(s):
+    anchor = "   update_prims_generated_query(cmdbuf, &draw);"
+    s = once(s, anchor, """   cmdbuf->state.mt_record.draws++;
+   cmdbuf->state.mt_record.indirect += draw.indirect.buffer_dev_addr != 0;
+""" + anchor)
+    anchor = "   /* Now initialize the fragment bits. */"
+    return once(s, anchor, """   {
+      const struct pan_fb_layout *layout = &cmdbuf->state.gfx.render.fb.layout;
+      cmdbuf->state.mt_record.passes++;
+      cmdbuf->state.mt_record.color += layout->rt_count != 0;
+      cmdbuf->state.mt_record.depth += layout->z_format != PIPE_FORMAT_NONE;
+      cmdbuf->state.mt_record.width = layout->width_px;
+      cmdbuf->state.mt_record.height = layout->height_px;
+   }
+""" + anchor)
+
+
+def mt_record_compute(s):
+    anchor = "   cs_next_iter_sb(cmdbuf, PANVK_SUBQUEUE_COMPUTE,"
+    return once(s, anchor, "   cmdbuf->state.mt_record.dispatches++;\n" + anchor)
+
+
+def mt_record_end(s):
+    anchor = "   return vk_command_buffer_end(&cmdbuf->vk);"
+    return once(s, anchor, """   /* Match recordings to pending queue roots. No inference of completion.
+    * Rate limit small recordings separately so intro traffic cannot hide
+    * large command buffers at the transition to gameplay. */
+   {
+      const __typeof__(cmdbuf->state.mt_record) *r = &cmdbuf->state.mt_record;
+      static unsigned samples[2];
+      const unsigned large = r->draws >= 32 || r->dispatches >= 16 ||
+                             r->passes >= 8 || cmdbuf->state.tls.info.tls.size >= 1024;
+      if ((r->draws || r->dispatches || r->passes) &&
+          __atomic_fetch_add(&samples[large], 1, __ATOMIC_RELAXED) <
+             (large ? 512u : 6u)) {
+         uint64_t roots[PANVK_SUBQUEUE_COUNT] = {0};
+         for (unsigned q = 0; q < PANVK_SUBQUEUE_COUNT; q++) {
+            struct cs_builder *stream = &cmdbuf->state.cs[q].builder;
+            if (cs_is_valid(stream) && !cs_is_empty(stream))
+               roots[q] = cs_root_chunk_gpu_addr(stream);
+         }
+         mesa_logi("MT6985 V14.10 recorded draws=%u indirect=%u compute=%u "
+                   "frag=%u rtSlotsPresent=%u depth=%u last=%ux%u tls=%u "
+                   "roots=0x%llx/0x%llx/0x%llx",
+                   r->draws, r->indirect, r->dispatches, r->passes, r->color,
+                   r->depth, r->width, r->height,
+                   (unsigned)cmdbuf->state.tls.info.tls.size,
+                   (unsigned long long)roots[PANVK_SUBQUEUE_VERTEX_TILER],
+                   (unsigned long long)roots[PANVK_SUBQUEUE_FRAGMENT],
+                   (unsigned long long)roots[PANVK_SUBQUEUE_COMPUTE]);
+      }
+   }
+
+""" + anchor)
+
+
+def mt_null_policy(s):
+    # Optional robustness2 capability. Keep robustness2, push descriptors,
+    # core Vulkan and existing null descriptor encoding for other GPUs.
+    anchor = "      .nullDescriptor = PAN_ARCH >= 10,"
+    s = once(s, anchor, "      .nullDescriptor = PAN_ARCH >= 10 && !mt_target,")
+    anchor = "   *features = (struct vk_features){"
+    return once(s, anchor, """   if (mt_target)
+      mesa_logi("MT6985 V14.10 nullDescriptor=0 (application fallback)");
+
+""" + anchor)
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
@@ -1713,6 +1790,11 @@ def apply(root):
                   (vk / "panvk_cmd_meta.h", meta_context_header),
                   (vk / "panvk_vX_cmd_meta.c", meta_isolation),
                   (vk / "panvk_vX_cmd_desc_state.c", push_commands),
+                  (vk / "csf/panvk_cmd_buffer.h", mt_recording_header),
+                  (vk / "csf/panvk_vX_cmd_draw.c", mt_record_draw),
+                  (vk / "csf/panvk_vX_cmd_dispatch.c", mt_record_compute),
+                  (vk / "csf/panvk_vX_cmd_buffer.c", mt_record_end),
+                  (vk / "panvk_vX_physical_device.c", mt_null_policy),
                   (vk / "panvk_vX_descriptor_set.c", descriptor_bounds)):
         updates[p] = fn(updates[p] if p in updates else p.read_text())
     for p, content in updates.items():
