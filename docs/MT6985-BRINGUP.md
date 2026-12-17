@@ -278,3 +278,21 @@ Keep V14.3 behavior for comparison. Add missing completion error snapshot
 and device-wide scalar history at group notification (64 records newest
 first). No queue pointer retention. Emission does not mean published,
 fetched or pending. Match reflects VA tracking at dump time only.
+
+### V14.5 pre-CALL cache control
+
+V14.4 confirmed group 0 exception 0xc1 with zero sideband 19 ms after
+TLS stride 4096. All 64 emission records and nine pending stream ranges
+matched live BO extents. At seq 78439 all three extract positions were
+just past the ring CALL. That does not identify a faulting instruction.
+Recent observed flush IDs include 19809, 1 and 0xffffe0. These may be
+legitimate values. No native fatal signal or unpaired compute cleanup.
+The 4827 draw / 12 clear-copy workload recurred.
+
+RC3 patches/csf/007-gpu-queue-kbase.patch uses FLUSH_CACHE2 before CALL.
+The pinned kbase_kmod.c uses ID 0 on missing user register mapping.
+Linux include/uapi/drm/panthor_drm.h latest_flush documents zero as
+unconditional. Use that operand in the equivalent CS sequence here, not
+Panthor ioctls. Keep the real observed ID for diagnostics. No changes to
+CPU MEM_SYNC, TLS, vertex policy or completion. More cache traffic possible.
+This tests stale command/descriptor visibility, not proof of cause.

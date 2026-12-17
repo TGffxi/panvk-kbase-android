@@ -16,11 +16,11 @@ fork = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], te
 if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != fork:
     raise SystemExit("Package source commit does not match workflow checkout")
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 V14.4 CSF history", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-v14.4-csf.1", "vendor": "Mesa",
-    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.4",
+    "schemaVersion": 1, "name": "PanVK MT6985 V14.5 Full CS flush", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-v14.5-flush.1", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.5",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "V14.4 diagnostic. V14.3 behavior with device-level command stream history at fatal notification. Experimental.",
+    "description": "Force full pre-CALL GPU cache maintenance. Experimental, possible performance cost.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False

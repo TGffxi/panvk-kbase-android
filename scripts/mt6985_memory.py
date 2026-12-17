@@ -310,7 +310,7 @@ def kbase_source(s):
     s = once(s, "   p_atomic_set(&kbase_dev->csf_event_reader, 0);", """   memset(&kbase_dev->mt6985_stats, 0, sizeof(kbase_dev->mt6985_stats));
    p_atomic_set(&kbase_dev->csf_event_reader, 0);
    if (kbase_dev->is_csf)
-      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.4 CSF history; BC AFRC off");""")
+      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.5 full CS flush; BC AFRC off");""")
     for name in ("kbase_kmod_import_dmabuf", "kbase_kmod_bo_alloc"):
         s = function(s, name, lambda b: once(b, "   return &kbase_bo->base;",
             "   mt6985_bo_track(kbase_dev, kbase_bo);\n   return &kbase_bo->base;"))
@@ -1069,7 +1069,7 @@ mt6985_dump_recent(struct pan_kmod_dev *dev)
       const struct mt6985_emit_record *r = &recent[i];
       struct mt6985_va_record bo = {0};
       int match = mt6985_va_lookup(kd, r->addr, r->bytes, &bo);
-      mesa_loge("MT6985 V14.4 emitted age=%u group=%u sq=%u seq=%llu bytes=%u flush=%u match=%d",
+      mesa_loge("MT6985 V14.5 emitted age=%u group=%u sq=%u seq=%llu bytes=%u observedFlush=%u match=%d",
                 i, r->group, r->sq, (unsigned long long)r->seq, r->bytes, r->flush, match);
    }
 }
@@ -1271,6 +1271,23 @@ def v14_job_header(s):
          uint32_t stream_size, ring_size;
       } mt6985_jobs[64];""")
     return s
+
+# RC3 007: only the immediate loaded into the FLUSH_CACHE2 operand
+# changes. Preserve the observed ID in job history for comparison.
+FLUSH_MOV = "      cs_move32_to(&b, val32, flush_id);"
+FULL_MOV = "      cs_move32_to(&b, val32, 0); /* MT6985 unconditional CS flush */"
+
+def full_cs_flush(s):
+    def edit(b):
+        b = once(b, FLUSH_MOV, FULL_MOV)
+        start = b.index(FULL_MOV)
+        flush = b.index("cs_flush_caches(&b, MALI_CS_FLUSH_MODE_CLEAN_AND_INVALIDATE,", start)
+        wait = b.index("cs_wait_slot(&b, SB_ID(IMM_FLUSH));", flush)
+        call = b.index("cs_call(&b, addr64, val32);", wait)
+        if "MALI_CS_OTHER_FLUSH_MODE_INVALIDATE, val32" not in b[flush:wait] or "stream_size" not in b[wait:call]:
+            raise ValueError("unexpected Kbase CS flush sequence")
+        return b
+    return function(s, "kbase_subqueue_emit_job", edit)
 
 def v14_job_history(s):
     s = function(s, "kbase_subqueue_emit_job", lambda b: once(b,
@@ -1500,6 +1517,7 @@ def apply(root):
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_va_queue),
                   (vk / "csf/panvk_queue.h", v14_job_header),
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_job_history),
+                  (vk / "csf/panvk_vX_gpu_queue.c", full_cs_flush),
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_wait_events),
                   (vk / "csf/panvk_vX_gpu_queue.c", v14_completion_order),
                   (root / "src/panfrost/lib/kmod/kbase_kmod.c", v14_notification_va),

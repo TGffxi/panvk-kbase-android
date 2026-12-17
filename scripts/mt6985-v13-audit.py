@@ -207,6 +207,7 @@ def validate(root, full):
                "pending CS candidate", "cqs_ret < 0 ? remaining : 0",
                "fatal CSF event during fence wait",
                "mt6985_cs_wait_completed(cell->seqno, target_seqno",
+               "cs_move32_to(&b, val32, 0); /* MT6985 unconditional CS flush */",
                "fatal CSF event before completion", "fatal before completion", "kbase_kmod_mt6985_emit_record(dev->kmod.dev",
                "fault-extract-bounded", "history changed"])
         if "(PANVK_DEBUG(KBASE_DIAG) && *ls_copy >= target_seqno)" in queue:
@@ -217,7 +218,7 @@ def validate(root, full):
         if queue.count("fault-extract-bounded") != 2:
             raise ValueError("unsafe fault decode replacement incomplete")
         check(root, "src/panfrost/lib/kmod/kbase_kmod.c",
-              ["fatal group sideband candidate", "mt6985_dump_recent(dev);", "MT6985 V14.4 emitted",
+              ["fatal group sideband candidate", "mt6985_dump_recent(dev);", "MT6985 V14.5 emitted",
                "MT6985-V14: CSF candidate; V10 WSI retained",
                "int ret = ppoll(&pfd, 1, &ts, NULL);",
                "if (ret < 0 && errno == EINTR)\n      return 0;",
