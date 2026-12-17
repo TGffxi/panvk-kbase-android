@@ -310,7 +310,7 @@ def kbase_source(s):
     s = once(s, "   p_atomic_set(&kbase_dev->csf_event_reader, 0);", """   memset(&kbase_dev->mt6985_stats, 0, sizeof(kbase_dev->mt6985_stats));
    p_atomic_set(&kbase_dev->csf_event_reader, 0);
    if (kbase_dev->is_csf)
-      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.6 paired SSA; BC AFRC off");""")
+      mesa_logi("MT6985-V14: CSF candidate; V10 WSI retained; V14.7 push slots; BC AFRC off");""")
     for name in ("kbase_kmod_import_dmabuf", "kbase_kmod_bo_alloc"):
         s = function(s, name, lambda b: once(b, "   return &kbase_bo->base;",
             "   mt6985_bo_track(kbase_dev, kbase_bo);\n   return &kbase_bo->base;"))
@@ -397,6 +397,34 @@ def precomp_bounds(s):
    }""")
     return once(s, "   assert(tsd);", """   if (!tsd)
       return; /* cmd_dispatch_prepare_tls already marks recording failure. */""")
+
+def push_storage(s):
+    # Vulkan counts logical descriptors. A combined image sampler needs
+    # independent texture and sampler slots (up to three planes each).
+    s = once(s, "struct panvk_push_set {", """#define MT6985_PUSH_SLOTS (6u * MAX_PUSH_DESCS)
+struct panvk_push_set {""")
+    return once(s, "descs[MAX_PUSH_DESCS];", "descs[MT6985_PUSH_SLOTS];")
+
+
+def push_commands(s):
+    if "MT6985_PUSH_SLOTS" in s:
+        raise ValueError("push command guard already present")
+    for cmd, args in (("cmd", "desc, info->set"), ("cmdbuf", "desc_state, set")):
+        anchor = ("   struct panvk_descriptor_set *push_set =\n"
+                  f"      cmd_get_push_desc_set(&{cmd}->vk, {args});")
+        s = once(s, anchor, """   if (unlikely(set_layout->desc_count > MT6985_PUSH_SLOTS)) {
+      vk_command_buffer_set_error(&COMMAND->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+      return;
+   }
+   if (unlikely(set_layout->desc_count > MAX_PUSH_DESCS)) {
+      static unsigned reported;
+      if (!__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED))
+         mesa_logi("MT6985 V14.7 expanded push PATH slots=%u",
+                   (unsigned)set_layout->desc_count);
+   }
+""".replace("COMMAND", cmd).replace("PATH", "direct" if cmd == "cmd" else "template") + anchor)
+    return '#include "util/log.h"\n' + s
+
 
 def descriptor_bounds(s):
     s = once(s, '#include "panvk_device.h"', '#include "panvk_device.h"\n#include "mt6985_memory_policy.h"')
@@ -1534,6 +1562,8 @@ def apply(root):
                   (vk / "panvk_mempool.c", v14_pool_reuse),
                   (vk / "csf/panvk_vX_cmd_dispatch.c", compute_bounds),
                   (vk / "csf/panvk_vX_cmd_precomp.c", precomp_bounds),
+                  (vk / "panvk_cmd_desc_state.h", push_storage),
+                  (vk / "panvk_vX_cmd_desc_state.c", push_commands),
                   (vk / "panvk_vX_descriptor_set.c", descriptor_bounds)):
         updates[p] = fn(updates[p] if p in updates else p.read_text())
     for p, content in updates.items():
@@ -1548,6 +1578,19 @@ def apply(root):
     print("MT6985 V13: TLS generations, checked size/stride, pool hysteresis, BO accounting and geometry bounds")
 
 def selftest():
+    h = push_storage("struct panvk_push_set { int descs[MAX_PUSH_DESCS]; };")
+    assert "6u * MAX_PUSH_DESCS" in h and "descs[MT6985_PUSH_SLOTS]" in h
+    fixture = "".join("   struct panvk_descriptor_set *push_set =\n"
+                      f"      cmd_get_push_desc_set(&{args});\n"
+                      for args in ("cmd->vk, desc, info->set", "cmdbuf->vk, desc_state, set"))
+    guarded = push_commands(fixture)
+    assert guarded.count("desc_count > MT6985_PUSH_SLOTS") == 2
+    for invalid in ("", fixture * 2, guarded):
+        try:
+            push_commands(invalid)
+        except ValueError:
+            continue
+        raise AssertionError("push command drift accepted")
     assert "cs_load32_to" in once(TSD_COPY_OLD, TSD_COPY_OLD, TSD_COPY_NEW)
     assert TSD_COPY_NEW.index("cs_load32_to") < TSD_COPY_NEW.index("cs_store32")
     assert TSD_COPY_NEW.index("cs_store32") < TSD_COPY_NEW.index("cs_flush_stores")

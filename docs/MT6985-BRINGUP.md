@@ -314,3 +314,30 @@ Use one block-owned pair and one pass-local scratch instead of retaining a
 new temporary per predecessor visit until block destruction. Same worklist
 and transfer equations. Test for native fault, CSF fault and first visible
 world frame separately. No assumption that this fixes GPU translation.
+
+### V14.7 – push storage and end of vertex suppression experiment
+
+DroidDeck uses the phone's Vulkan driver via ASEbrahim/MaliBridge. Its
+server/server_nulldesc.c distinguishes absent descriptors from real resources.
+PanVK v11 already emits native null descriptors. Keep those semantics. Audit
+the destination storage instead. In pinned Mesa panvk_cmd_desc_state.h the
+push array has MAX_PUSH_DESCS (32) hardware slots. panvk_get_desc_stride
+sums texture and sampler counts for combined bindings. 17 ordinary combined
+descriptors need 34 slots. The CPU writes and upload copy both use the expanded
+layout. V14.6 AArch64 cmd_get_push_desc_set clears 1024 bytes on reuse.
+Provision six slots per logical descriptor (three texture plus three sampler
+planes), check layout capacity before either entry point mutates command
+state, report first crossing per path. Preserve the advertised logical limit.
+The existing sizeof-based allocation and recycling track the new size.
+
+V14.1 retest and V14.5 show 0x350000000019 and a second 0x10000000019
+32 bytes later in the compiler crash dump. These match Simple Buffer headers
+of size 53 and 256 in genxml/v10.xml. This does not identify a writer or
+prove use of push descriptors. The ordinary aligned UBO/SSBO path would not
+normally generate size 53. Check expanded push markers on device.
+
+Restore the RC3 vertex feature expression, retaining logging. V14.3 and
+V14.4 still hit 0xc1. Cherry explicitly warns about missing vertex-only
+texture reads in V14.3/4/5 (3/3/2 occurrences, none in earlier V14.x logs).
+Do not force capabilities. WSI, compiler and TLS unchanged from V14.6.
+Hardware validation pending. Keep the CPU and GPU failure hypotheses separate.

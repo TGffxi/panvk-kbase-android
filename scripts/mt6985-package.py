@@ -16,11 +16,11 @@ fork = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], te
 if os.environ.get("GITHUB_SHA") and os.environ["GITHUB_SHA"] != fork:
     raise SystemExit("Package source commit does not match workflow checkout")
 write("meta.json", {
-    "schemaVersion": 1, "name": "PanVK MT6985 V14.6 SSA", "author": "TGffxi",
-    "packageVersion": "0.1.0-mt6985-v14.6-ssa.1", "vendor": "Mesa",
-    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.6",
+    "schemaVersion": 1, "name": "PanVK MT6985 V14.7 Push", "author": "TGffxi",
+    "packageVersion": "0.1.0-mt6985-v14.7-push.1", "vendor": "Mesa",
+    "driverVersion": "Mesa 26.3.0-devel MT6985 V14.7",
     "minApi": 35, "libraryName": "libvulkan_panfrost.so",
-    "description": "Paired compiler liveness masks and shared edge scratch. Shader identification before compute register allocation. Experimental.",
+    "description": "Expanded push descriptor backing and original vertex feature selection. Experimental.",
     "abi": "android-aarch64-bionic", "backend": "panvk-kbase",
     "kernelInterface": "mali_kbase", "profile": "g615-v11-csf",
     "panArch": 11, "frontend": "CSF", "prerelease": True, "published": False

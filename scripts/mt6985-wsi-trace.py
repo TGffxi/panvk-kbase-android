@@ -386,11 +386,11 @@ def ra_patch_paths():
 # Restrict this diagnostic to the GPU ID reported in both loader probes.
 VERTEX_DEFAULT = "(PAN_ARCH >= 9 && instance->drirc.misc.enable_vertex_pipeline_stores_atomics) ||"
 VERTEX_PROBE = """const bool mt_target = device->kmod.dev->props.gpu_id == 0xb8a21020u;
-   const bool mt_vertex = (!mt_target && PAN_ARCH >= 9 &&
+   const bool mt_vertex = (PAN_ARCH >= 9 &&
                            instance->drirc.misc.enable_vertex_pipeline_stores_atomics) ||
                           instance->drirc.misc.force_enable_shader_atomics;
    if (mt_target)
-      mesa_logi("MT6985 V14.3 vertexStores=%u forced=%u",
+      mesa_logi("MT6985 V14.7 vertexStores=%u forced=%u",
                 (unsigned)mt_vertex, (unsigned)instance->drirc.misc.force_enable_shader_atomics);
 
    *features = (struct vk_features){"""
@@ -477,7 +477,7 @@ def rollback_ra(mesa):
 def test_ra_baseline():
     assert len(ra_patch_paths()) == 3
     sample = "*features = (struct vk_features){\n" + VERTEX_DEFAULT + "\n         instance->drirc.misc.force_enable_shader_atomics,"
-    assert "mt_vertex," in vertex_control(sample)
+    assert "mt_vertex," in vertex_control(sample) and "!mt_target" not in vertex_control(sample)
     for bad in ("", sample * 2, vertex_control(sample)):
         try:
             vertex_control(bad)
