@@ -1732,8 +1732,8 @@ def mt_record_end(s):
 def mt_null_policy(s):
     # Optional robustness2 capability. Keep robustness2, push descriptors,
     # core Vulkan and existing null descriptor encoding for other GPUs.
-    anchor = "      .nullDescriptor = PAN_ARCH >= 10,"
-    s = once(s, anchor, "      .nullDescriptor = PAN_ARCH >= 10 && !mt_target,")
+    anchor = "      .nullDescriptor = PAN_ARCH >= 9,"
+    s = once(s, anchor, "      .nullDescriptor = PAN_ARCH >= 9 && !mt_target,")
     anchor = "   *features = (struct vk_features){"
     return once(s, anchor, """   if (mt_target)
       mesa_logi("MT6985 V14.10 nullDescriptor=0 (application fallback)");
