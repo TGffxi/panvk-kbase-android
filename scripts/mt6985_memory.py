@@ -1613,9 +1613,61 @@ def v14_completion_order(s):
     return s
 
 
+def guard_global_reads(s):
+    if "mt6985_global_read" in s:
+        raise ValueError("global read guard already installed")
+    # Physical pointers have no descriptor range. Do not treat other
+    # nonzero addresses as invalid, even near the bottom of the VA space.
+    anchor = "static void\npanvk_lower_nir(struct panvk_device *dev,"
+    helper = """static bool
+mt6985_global_read(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_global)
+      return false;
+
+   nir_def *addr = intr->src[0].ssa;
+   if (addr->bit_size != 64 || addr->num_components != 1)
+      return false;
+
+   /* Guard the memory instruction itself. A select on the result would
+    * still issue the read. Keep alignment and memory qualifiers intact. */
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def *zero = nir_imm_zero(b, intr->def.num_components, intr->def.bit_size);
+   nir_push_if(b, nir_ine_imm(b, addr, 0));
+   nir_instr *copy = nir_instr_clone(b->shader, &intr->instr);
+   nir_intrinsic_instr *read = nir_instr_as_intrinsic(copy);
+   nir_intrinsic_set_access(read, nir_intrinsic_access(read) & ~ACCESS_CAN_SPECULATE);
+   nir_builder_instr_insert(b, copy);
+   nir_pop_if(b, NULL);
+   nir_def_rewrite_uses(&intr->def, nir_if_phi(b, &read->def, zero));
+   nir_instr_remove(&intr->instr);
+   (*(unsigned *)data)++;
+   return true;
+}
+
+"""
+    s = once(s, anchor, helper + anchor)
+    io = """   NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_global,
+            nir_address_format_64bit_global);"""
+    return once(s, io, io + """
+   if (to_panvk_physical_device(dev->vk.physical)->kmod.dev->props.gpu_id ==
+       0xb8a21020u) {
+      unsigned guarded = 0;
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, mt6985_global_read,
+               nir_metadata_none, &guarded);
+      if (guarded) {
+         static unsigned reports;
+         if (__atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) < 24)
+            mesa_logi("MT6985 V14.9 global read guards stage=%u sites=%u",
+                      (unsigned)stage, guarded);
+      }
+   }""")
+
+
 def apply(root):
     vk = root / "src/panfrost/vulkan"
     changes = {
+        vk / "panvk_vX_shader.c": guard_global_reads,
         vk / "panvk_device.h": device_header,
         vk / "panvk_vX_device.c": device_source,
         vk / "csf/panvk_cmd_buffer.h": cmd_header,
